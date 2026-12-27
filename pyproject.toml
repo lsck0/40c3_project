@@ -8,7 +8,7 @@ authors = [
   { name = "AlexJLP", email = "" },
 ]
 requires-python = ">=3.13"
-dependencies = ["pyvoip>=1.6.8"]
+dependencies = ["pyvoip>=1.6.8", "tesseract-bin>=1.1.0", "uuid>=1.30"]
 
 [project.scripts]
 40c3-project = "_40c3_project:main"

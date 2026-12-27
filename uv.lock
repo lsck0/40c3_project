@@ -8,10 +8,16 @@ version = "0.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "pyvoip" },
+    { name = "tesseract-bin" },
+    { name = "uuid" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pyvoip", specifier = ">=1.6.8" }]
+requires-dist = [
+    { name = "pyvoip", specifier = ">=1.6.8" },
+    { name = "tesseract-bin", specifier = ">=1.1.0" },
+    { name = "uuid", specifier = ">=1.30" },
+]
 
 [[package]]
 name = "pyvoip"
@@ -21,3 +27,20 @@ sdist = { url = "https://files.pythonhosted.org/packages/18/91/6ac36b216260466de
 wheels = [
     { url = "https://files.pythonhosted.org/packages/6b/0c/c4ab3c8d5c9e392d5342f7268bc35c3b28ae28a8c4a4c2fdadb64d4fe561/pyVoIP-1.6.8-py3-none-any.whl", hash = "sha256:ef9aa4518a888dc4523e76e36ac8cb2222b2131672eec8fe6f8d225caeed1faf", size = 40531, upload-time = "2024-01-17T07:21:45.41Z" },
 ]
+
+[[package]]
+name = "tesseract-bin"
+version = "1.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/5d/9c/893486acb73e3688b3c30b2d99856eb0757368a543b7a43d20a105a3c869/tesseract_bin-1.1.0.tar.gz", hash = "sha256:429528d142acfc592c4a3e5d5401554a8d516258828955a9632cfdcd7626f38c", size = 23255844, upload-time = "2026-02-23T20:38:14.965Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/00/0a/b2d2243be7cdce1e6a46509693e9c06510037786af3da79f29998411dc72/tesseract_bin-1.1.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:f83c8a186bbc5b19867324f56444621c552e3e14ec56ef798ecd37a6d968510d", size = 5564848, upload-time = "2026-02-23T20:38:08.471Z" },
+    { url = "https://files.pythonhosted.org/packages/37/94/b9cc978e9226bf49f4b925dad761994488084edc19b8862143277bef18cf/tesseract_bin-1.1.0-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:e08a3190437e1211d4a3dc4c334c4b88042b1a185ec49038fd1ac62c7b3c619c", size = 6282351, upload-time = "2026-02-23T20:38:10.485Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/d2/da81ef14691cf34f74e351b406b3ec98b83d28dc4f652fc71e5bc429a979/tesseract_bin-1.1.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:20c88119f0ff827a25c3b71548d02bc4790a5a265db951c59c9c20036e8af1ef", size = 6422679, upload-time = "2026-02-23T20:38:12.687Z" },
+]
+
+[[package]]
+name = "uuid"
+version = "1.30"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ce/63/f42f5aa951ebf2c8dac81f77a8edcc1c218640a2a35a03b9ff2d4aa64c3d/uuid-1.30.tar.gz", hash = "sha256:1f87cc004ac5120466f36c5beae48b4c48cc411968eed0eaecd3da82aa96193f", size = 5811, upload-time = "2007-05-26T11:13:24Z" }

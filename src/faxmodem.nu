@@ -5,8 +5,103 @@
 # Tracks incoming SIP caller numbers by call tag (`in-1`, `in-2`, ...),
 # converts each received fax via `converter.nu` into `<outbox>/<number>.tif`,
 # checks the converter exit code, and queues the reply fax back to `<number>`.
+#
+# Optional Telegram logging: set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
+# (or `TELEGRAM_CHANNEL_ID`) in the environment. If either is unset, Telegram
+# logging is disabled and logs go to stdout only.
 
 const DEFAULT_CONVERTER = (path self | path dirname | path join "converter.nu")
+const TELEGRAM_MAX_LEN = 4000
+
+# Read Telegram logging configuration from environment variables.
+export def telegram-config [--no-telegram]: nothing -> record {
+    if $no_telegram {
+        return { enabled: false, token: "", chat_id: "" }
+    }
+
+    let token = ($env.TELEGRAM_BOT_TOKEN? | default "" | str trim)
+    let chat_id = (
+        $env.TELEGRAM_CHAT_ID?
+        | default ($env.TELEGRAM_CHANNEL_ID? | default "")
+        | str trim
+    )
+
+    if ($token | is-not-empty) and ($chat_id | is-not-empty) {
+        { enabled: true, token: $token, chat_id: $chat_id }
+    } else {
+        { enabled: false, token: "", chat_id: "" }
+    }
+}
+
+# Send a plain-text message to Telegram via Bot API `sendMessage`.
+# Never throws and never logs the bot token.
+export def send-telegram [
+    tg: record
+    text: string
+    --sync
+] {
+    if not ($tg.enabled? | default false) {
+        return
+    }
+
+    let truncated = if ($text | str length) > $TELEGRAM_MAX_LEN {
+        $"($text | str substring 0..<$TELEGRAM_MAX_LEN)..."
+    } else {
+        $text
+    }
+
+    let url = $"https://api.telegram.org/bot($tg.token)/sendMessage"
+    let payload = {
+        chat_id: $tg.chat_id
+        text: $truncated
+        disable_web_page_preview: true
+    }
+
+    let post = {||
+        let resp = (
+            http post
+                --content-type application/json
+                --max-time 5sec
+                --allow-errors
+                --full
+                $url
+                $payload
+        )
+        let status = ($resp | get -o status)
+        if ($status == null) {
+            let ts = (date now | format date "%Y-%m-%dT%H:%M:%SZ")
+            let err_msg = ($resp | get -o error | default "network error")
+            print $"[($ts)] [WARN] telegram send failed: ($err_msg)"
+        } else if $status != 200 {
+            let ts = (date now | format date "%Y-%m-%dT%H:%M:%SZ")
+            print $"[($ts)] [WARN] telegram send failed [http=($status)]"
+        }
+    }
+
+    if $sync {
+        do $post
+    } else {
+        job spawn $post | ignore
+    }
+}
+
+# Log a timestamped message to stdout, and optionally forward to Telegram.
+export def log-msg [
+    level: string
+    message: string
+    --telegram: record = { enabled: false, token: "", chat_id: "" }
+    --notify
+    --sync-telegram
+] {
+    let ts = (date now | format date "%Y-%m-%dT%H:%M:%SZ")
+    let lvl = ($level | str uppercase)
+    let line = $"[($ts)] [($lvl)] ($message)"
+    print $line
+
+    if $notify and ($telegram.enabled? | default false) {
+        send-telegram $telegram $line --sync=$sync_telegram
+    }
+}
 
 # Extract the user part from a SIP From header value, e.g.
 # `"Dino Fax Test" <sip:82393@voip.eventphone.de>` -> `"82393"`.
@@ -21,7 +116,7 @@ export def extract-sip-user [from_header: string]: nothing -> string {
 }
 
 # Parse a single log line from `faxmodem` into a structured event record,
-# or `null` if the line is non-JSON or not relevant to inbound fax tracking.
+# or `null` if the line is non-JSON or not relevant.
 export def parse-log-line [line: string]: nothing -> any {
     let trimmed = ($line | str trim)
     if not ($trimmed | str starts-with '{') {
@@ -33,6 +128,7 @@ export def parse-log-line [line: string]: nothing -> any {
         return null
     }
 
+    let level = ($entry | get -o level | default "")
     let component = ($entry | get -o component | default "")
     let event = ($entry | get -o event | default "")
     let msg = ($entry | get -o msg | default "")
@@ -45,6 +141,7 @@ export def parse-log-line [line: string]: nothing -> any {
             return {
                 kind: "inbound_call"
                 tag: $row.tag
+                from: $row.from
                 sip_user: (extract-sip-user $row.from)
                 file: $row.file
             }
@@ -56,6 +153,8 @@ export def parse-log-line [line: string]: nothing -> any {
         let m = ($msg | parse --regex 'tag=(?<tag>\S+)\s+file="(?<file>[^"]*)"\s+result="(?<result>[^"]*)"\s+pages=(?<pages>\d+).*remote_id="(?<remote_id>[^"]*)"')
         if not ($m | is-empty) {
             let row = ($m | first)
+            let dur_match = ($msg | parse --regex 'duration_ms=(?<duration_ms>\d+)')
+            let duration_ms = if ($dur_match | is-empty) { 0 } else { $dur_match | first | get duration_ms | into int }
             return {
                 kind: "fax_received"
                 tag: $row.tag
@@ -63,7 +162,27 @@ export def parse-log-line [line: string]: nothing -> any {
                 result: $row.result
                 pages: ($row.pages | into int)
                 remote_id: ($row.remote_id | str trim)
+                duration_ms: $duration_ms
             }
+        }
+    }
+
+    # 3. Outbound fax call finished.
+    if $component == "send" and $event == "call finished" {
+        return {
+            kind: "send_finished"
+            level: $level
+            msg: $msg
+        }
+    }
+
+    # 4. Spool lifecycle events (job started / requeued / failed / done).
+    if $component == "spool" and ($event | is-not-empty) {
+        return {
+            kind: "spool_event"
+            level: $level
+            event: $event
+            msg: $msg
         }
     }
 
@@ -97,6 +216,7 @@ export def handle-line [
     line: string
     state: record
     on_receive: closure
+    --telegram: record = { enabled: false, token: "", chat_id: "" }
 ]: nothing -> record {
     let ev = (parse-log-line $line)
     if ($ev == null) {
@@ -105,6 +225,8 @@ export def handle-line [
 
     match $ev.kind {
         "inbound_call" => {
+            let from_label = if ($ev.sip_user | is-not-empty) { $ev.sip_user } else { "unknown" }
+            log-msg info $"inbound call tag=($ev.tag) from=($from_label) file=($ev.file)" --telegram $telegram --notify
             $state | upsert $ev.tag $ev.sip_user
         }
         "fax_received" => {
@@ -113,20 +235,32 @@ export def handle-line [
             let source_number = (resolve-source-number $sip_user $ev.remote_id)
 
             if ($sip_user | is-not-empty) and ($ev.remote_id | is-not-empty) and ($sip_user != $ev.remote_id) {
-                print -e $"[faxmodem] tag=($ev.tag) SIP From '($sip_user)' differs from T.30 TSI '($ev.remote_id)'; using '($source_number)'"
+                log-msg warn $"tag=($ev.tag) SIP From '($sip_user)' differs from T.30 TSI '($ev.remote_id)'; using '($source_number)'" --telegram $telegram --notify
             }
 
             if $ev.result == "OK" and $ev.pages > 0 {
+                log-msg info $"fax received tag=($ev.tag) from=($source_number) pages=($ev.pages) duration=($ev.duration_ms)ms file=($ev.file)" --telegram $telegram --notify
                 try {
                     do $on_receive $ev.file $source_number
                 } catch { |err|
-                    print -e $"[faxmodem] handler failed for ($ev.file) from ($source_number): ($err.msg)"
+                    log-msg error $"handler failed for ($ev.file) from ($source_number): ($err.msg)" --telegram $telegram --notify
                 }
             } else {
-                print -e $"[faxmodem] skipping tag=($ev.tag) from ($source_number): result='($ev.result)' pages=($ev.pages)"
+                log-msg warn $"skipping fax tag=($ev.tag) from=($source_number): result='($ev.result)' pages=($ev.pages)" --telegram $telegram --notify
             }
 
             $next_state
+        }
+        "send_finished" => {
+            let lvl = if $ev.level == "error" { "error" } else { "info" }
+            log-msg $lvl $"outbound fax finished: ($ev.msg)" --telegram $telegram --notify
+            $state
+        }
+        "spool_event" => {
+            let notify = ($ev.level in ["warn", "error"])
+            let lvl = if ($ev.level | is-not-empty) { $ev.level } else { "info" }
+            log-msg $lvl $"spool ($ev.event): ($ev.msg)" --telegram $telegram --notify=$notify
+            $state
         }
         _ => $state
     }
@@ -138,9 +272,10 @@ export def send-fax [
     tiff_path: path
     --workdir: path = "/home/fax"
     --no-direnv
+    --telegram: record = { enabled: false, token: "", chat_id: "" }
 ] {
     let workdir_path = ($workdir | path expand)
-    print -e $"[faxmodem] sending ($tiff_path) to ($target_number)"
+    log-msg info $"enqueueing reply ($tiff_path) -> ($target_number)" --telegram $telegram
 
     let res = if $no_direnv {
         cd $workdir_path
@@ -150,9 +285,10 @@ export def send-fax [
     }
 
     if $res.exit_code != 0 {
-        print -e $"[faxmodem] failed to enqueue ($tiff_path) to ($target_number) [exit=($res.exit_code)]: ($res.stderr | str trim)"
+        let details = ([$res.stderr, $res.stdout] | each { str trim } | where { is-not-empty } | str join " | ")
+        log-msg error $"failed to enqueue ($tiff_path) to ($target_number) [exit=($res.exit_code)]: ($details)" --telegram $telegram --notify
     } else {
-        print -e $"[faxmodem] enqueued ($tiff_path) to ($target_number): ($res.stdout | str trim)"
+        log-msg info $"enqueued reply to ($target_number): ($res.stdout | str trim)" --telegram $telegram --notify
     }
 }
 
@@ -166,10 +302,11 @@ export def convert-and-send [
     --workdir: path = "/home/fax"
     --no-direnv
     --async
+    --telegram: record = { enabled: false, token: "", chat_id: "" }
     --send-fn: closure
 ] {
     if $source_number == "unknown" or ($source_number | str trim | is-empty) {
-        print -e $"[faxmodem] skipping ($file_path): unknown source number"
+        log-msg warn $"skipping ($file_path): unknown source number" --telegram $telegram --notify
         return
     }
 
@@ -179,7 +316,8 @@ export def convert-and-send [
 
     let run = {||
         mkdir $outbox_dir
-        print -e $"[faxmodem] converting ($file_path) -> ($target_tiff)"
+        let started = (date now)
+        log-msg info $"converting ($file_path) -> ($target_tiff) [from=($source_number)]" --telegram $telegram
 
         let res = if ($converter_script | str ends-with ".nu") {
             ^nu $converter_script $file_path $target_tiff | complete
@@ -187,20 +325,26 @@ export def convert-and-send [
             ^$converter_script $file_path $target_tiff | complete
         }
 
+        let elapsed = ((date now) - $started)
+
         if $res.exit_code != 0 {
-            print -e $"[faxmodem] converter failed [exit=($res.exit_code)] for ($file_path): ($res.stderr | str trim)"
+            let details = ([$res.stderr, $res.stdout] | each { str trim } | where { is-not-empty } | str join "\n")
+            log-msg error $"converter failed [exit=($res.exit_code), elapsed=($elapsed)] for ($file_path) [from=($source_number)]: ($details)" --telegram $telegram --notify
             return
         }
 
         if ($target_tiff | path type) != "file" {
-            print -e $"[faxmodem] converter exited 0 but target file is missing: ($target_tiff)"
+            log-msg error $"converter exited 0 [elapsed=($elapsed)] but target file is missing: ($target_tiff)" --telegram $telegram --notify
             return
         }
+
+        let size = (ls $target_tiff | first | get size)
+        log-msg info $"converted ($file_path) -> ($target_tiff) [size=($size), elapsed=($elapsed)]" --telegram $telegram --notify
 
         if ($send_fn != null) {
             do $send_fn $source_number $target_tiff
         } else {
-            send-fax $source_number $target_tiff --workdir $workdir --no-direnv=$no_direnv
+            send-fax $source_number $target_tiff --workdir $workdir --no-direnv=$no_direnv --telegram $telegram
         }
     }
 
@@ -215,12 +359,13 @@ export def convert-and-send [
 export def process-stream [
     on_receive: closure
     --log-file: path
+    --telegram: record = { enabled: false, token: "", chat_id: "" }
 ]: any -> record {
     lines | reduce --fold {} { |line, state|
         if ($log_file != null) {
             $"($line)\n" | save --append $log_file
         }
-        handle-line $line $state $on_receive
+        handle-line $line $state $on_receive --telegram $telegram
     }
 }
 
@@ -231,6 +376,7 @@ export def run-daemon [
     --outbox: path                          # Directory for converted reply TIFFs (default: <workdir>/outbox)
     --converter: path = $DEFAULT_CONVERTER  # Converter script called with <received_fax> <target_tiff>
     --no-direnv                             # Run `faxmodem` directly instead of `direnv exec`
+    --no-telegram                           # Disable Telegram logging even if env vars are set
     --log-file: path                        # Optional file to append raw faxmodem output to
     --sync                                  # Run convert+send synchronously instead of in a background job
 ] {
@@ -238,31 +384,35 @@ export def run-daemon [
     let workdir_path = ($workdir | path expand)
     let outbox_path = if ($outbox != null) { $outbox | path expand } else { $workdir_path | path join "outbox" }
     let run_async = (not $sync)
+    let tg = (telegram-config --no-telegram=$no_telegram)
+
+    let tg_status = if $tg.enabled { $"enabled [chat_id=($tg.chat_id)]" } else { "disabled" }
+    log-msg info $"starting daemon in ($workdir_path) [converter=($converter_path), outbox=($outbox_path), telegram=($tg_status)]" --telegram $tg --notify
 
     let on_receive = { |file_path, source_number|
-        convert-and-send $converter_path $file_path $source_number --outbox $outbox_path --workdir $workdir_path --no-direnv=$no_direnv --async=$run_async
+        convert-and-send $converter_path $file_path $source_number --outbox $outbox_path --workdir $workdir_path --no-direnv=$no_direnv --async=$run_async --telegram $tg
     }
-
-    print -e $"[faxmodem] starting daemon in ($workdir_path) [converter=($converter_path), outbox=($outbox_path)]"
 
     if $no_direnv {
         cd $workdir_path
-        ^faxmodem daemon o+e>| process-stream $on_receive --log-file $log_file | ignore
+        ^faxmodem daemon o+e>| process-stream $on_receive --log-file $log_file --telegram $tg | ignore
     } else {
-        ^direnv exec $workdir_path faxmodem daemon o+e>| process-stream $on_receive --log-file $log_file | ignore
+        ^direnv exec $workdir_path faxmodem daemon o+e>| process-stream $on_receive --log-file $log_file --telegram $tg | ignore
     }
 }
 
 # Run the faxmodem daemon and convert+reply to each received fax.
+# Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID (or TELEGRAM_CHANNEL_ID) to enable Telegram logging.
 def main [
     --workdir: path = "/home/fax"           # Directory containing .envrc / faxmodem config
     --outbox: path                          # Directory for converted reply TIFFs (default: <workdir>/outbox)
     --converter: path = $DEFAULT_CONVERTER  # Converter script called with <received_fax> <target_tiff>
     --no-direnv                             # Run `faxmodem` directly without `direnv exec`
+    --no-telegram                           # Disable Telegram logging even if env vars are set
     --log-file: path                        # Optional path to also append raw faxmodem logs
     --sync                                  # Run convert+send synchronously instead of background job
 ] {
-    run-daemon --workdir $workdir --outbox $outbox --converter $converter --no-direnv=$no_direnv --log-file $log_file --sync=$sync
+    run-daemon --workdir $workdir --outbox $outbox --converter $converter --no-direnv=$no_direnv --no-telegram=$no_telegram --log-file $log_file --sync=$sync
 }
 
 # Read faxmodem JSON logs from stdin (useful for testing or tailing a log file).
@@ -271,15 +421,17 @@ def "main watch" [
     --outbox: path                          # Directory for converted reply TIFFs (default: <workdir>/outbox)
     --converter: path = $DEFAULT_CONVERTER  # Converter script called with <received_fax> <target_tiff>
     --no-direnv                             # Run `faxmodem` directly without `direnv exec`
+    --no-telegram                           # Disable Telegram logging even if env vars are set
     --log-file: path                        # Optional path to also append raw logs
     --async                                 # Run convert+send in a background job
 ] {
     let converter_path = ($converter | path expand)
     let workdir_path = ($workdir | path expand)
     let outbox_path = if ($outbox != null) { $outbox | path expand } else { $workdir_path | path join "outbox" }
+    let tg = (telegram-config --no-telegram=$no_telegram)
 
     let on_receive = { |file_path, source_number|
-        convert-and-send $converter_path $file_path $source_number --outbox $outbox_path --workdir $workdir_path --no-direnv=$no_direnv --async=$async
+        convert-and-send $converter_path $file_path $source_number --outbox $outbox_path --workdir $workdir_path --no-direnv=$no_direnv --async=$async --telegram $tg
     }
-    $in | process-stream $on_receive --log-file $log_file | ignore
+    $in | process-stream $on_receive --log-file $log_file --telegram $tg | ignore
 }

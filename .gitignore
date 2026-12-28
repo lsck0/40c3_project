@@ -1,2 +1,7 @@
-.env
-**__pycache__**
+*.aux
+*.env
+*.fdb_latexmk
+*.fls
+*.log
+*.pdf
+*.synctex.gz

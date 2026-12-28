@@ -115,17 +115,20 @@ export def extract-sip-user [from_header: string]: nothing -> string {
     }
 }
 
-# Parse a single log line from `faxmodem` into a structured event record,
-# or `null` if the line is non-JSON or not relevant.
+# Parse a single log line from `faxmodem` into a structured event record.
 export def parse-log-line [line: string]: nothing -> any {
     let trimmed = ($line | str trim)
-    if not ($trimmed | str starts-with '{') {
+    if ($trimmed | is-empty) {
         return null
+    }
+
+    if not ($trimmed | str starts-with '{') {
+        return { kind: "raw", msg: $trimmed }
     }
 
     let entry = (try { $trimmed | from json } catch { null })
     if ($entry == null) {
-        return null
+        return { kind: "raw", msg: $trimmed }
     }
 
     let level = ($entry | get -o level | default "")
@@ -182,6 +185,16 @@ export def parse-log-line [line: string]: nothing -> any {
             kind: "spool_event"
             level: $level
             event: $event
+            msg: $msg
+        }
+    }
+
+    # 5. Daemon lifecycle & warnings/errors (skip noisy sip.stack scanner packet drops).
+    if $component == "faxmodem" or ($level in ["warn", "error"] and $component != "sip.stack") {
+        return {
+            kind: "daemon_log"
+            level: (if ($level | is-not-empty) { $level } else { "info" })
+            component: $component
             msg: $msg
         }
     }
@@ -260,6 +273,15 @@ export def handle-line [
             let notify = ($ev.level in ["warn", "error"])
             let lvl = if ($ev.level | is-not-empty) { $ev.level } else { "info" }
             log-msg $lvl $"spool ($ev.event): ($ev.msg)" --telegram $telegram --notify=$notify
+            $state
+        }
+        "daemon_log" => {
+            let notify = ($ev.level == "error")
+            log-msg $ev.level $"[($ev.component)] ($ev.msg)" --telegram $telegram --notify=$notify
+            $state
+        }
+        "raw" => {
+            log-msg info $"[daemon] ($ev.msg)" --telegram $telegram
             $state
         }
         _ => $state
@@ -399,6 +421,8 @@ export def run-daemon [
     } else {
         ^direnv exec $workdir_path faxmodem daemon o+e>| process-stream $on_receive --log-file $log_file --telegram $tg | ignore
     }
+
+    log-msg error "faxmodem daemon process exited" --telegram $tg --notify --sync-telegram
 }
 
 # Run the faxmodem daemon and convert+reply to each received fax.

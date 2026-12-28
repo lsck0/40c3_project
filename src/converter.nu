@@ -1,5 +1,6 @@
 let MARKER = ">>>MARKER<<<"
 let RESOLUTION_DPI = "204x196"
+let PAGE_WIDTH_PX = 1728 # the standard fax width, A4 at 204 dpi is only 1687
 let STEP_TIMEOUT_S = 30
 let FILE_SIZE_BYTES_MAX = 64_000_000
 let MEMORY_SIZE_BYTES_MAX = 1_000_000_000
@@ -105,7 +106,8 @@ def tex-to-tiff [work_folder: string, log_path: string]: nothing -> string {
     lualatex --no-shell-escape --no-socket --interaction=nonstopmode page.tex
   ];
   sandbox-run $work_folder ($log_path ++ ".magick") [
-    magick -density $RESOLUTION_DPI page.pdf -background white -alpha remove -threshold "50%"
+    magick -density $RESOLUTION_DPI -units PixelsPerInch page.pdf -background white -alpha remove
+    -gravity center -extent $"($PAGE_WIDTH_PX)x" -threshold "50%"
     -type bilevel -depth 1 -strip page.tiff
   ];
   assert-regular-file $tiff_path;

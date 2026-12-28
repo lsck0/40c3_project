@@ -85,7 +85,7 @@ def sandbox-run [work_folder: string, log_path: string, command: list<string>]: 
     --ro-bind /usr /usr
     --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib /lib64
     --ro-bind /etc/fonts /etc/fonts
-    --ro-bind /etc/ImageMagick-7 /etc/ImageMagick-7
+    --ro-bind /etc/ImageMagick-6 /etc/ImageMagick-6
     --ro-bind /etc/texmf /etc/texmf
     --ro-bind /var/lib/texmf /var/lib/texmf
     --dev /dev

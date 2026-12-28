@@ -1,9 +1,12 @@
 **/main.tex
+!docs/main.tex
+docs/build/
 *.aux
 *.env
+!.env
 *.fdb_latexmk
 *.fls
 *.log
-*.pdf
+!docs/assets/*.pdf
 *.synctex.gz
 *.tiff

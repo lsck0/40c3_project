@@ -1,0 +1,79 @@
+\documentclass[11pt, a4paper]{amsart}
+\usepackage[left=6.4cm, right=1.4cm, top=1.4cm, bottom=1.4cm]{geometry}
+\usepackage[english]{babel}
+\usepackage[florilegium, graphics, tikz]{header}
+
+% the live preview runs pdflatex, which has neither the ornaments nor the congress fonts
+\providecommand{\florilegiumtheme}[1]{}
+\providecommand{\florilegiumon}{}
+\ifdefined\directlua
+    \usepackage[no-math]{fontspec}
+    \newfontfamily{\headingfont}{jersey-10.ttf}[Path=assets/]
+    \newfontfamily{\bodyfont}{hack-regular.ttf}[Path=assets/, BoldFont=hack-bold.ttf]
+    \definecolor{ink}{HTML}{000000}
+    \definecolor{accent}{HTML}{000000}
+    \directlua{
+        local ink, theme = require("florilegium-ink"), require("florilegium-theme-math")
+        local fill, stroke, page = ink.fill, ink.stroke, theme.page
+        local BLACK, WHITE = {0, 0, 0}, {1, 1, 1}
+        % two dots of a 203 dpi print head
+        local STROKE_WIDTH_PT_MIN = 0.7
+        ink.fill = function(color) fill(color[1] < 0.4 and BLACK or WHITE) end
+        ink.stroke = function(color, width, opacity, multiply, dash)
+            stroke(BLACK, math.max(width, STROKE_WIDTH_PT_MIN), 1, false, dash)
+        end
+        theme.page = function(...)
+            local drawn = page(...)
+            for _, caption in ipairs(drawn.captions) do caption.color, caption.opacity = BLACK, 1 end
+            return drawn
+        end}
+    % maurer and chords clog into black blobs in print, fay looks like a butterfly
+    \directlua{
+        local excluded = {maurer = true, chords = true, fay = true}
+        local figures = require("florilegium-figures").figure_order
+        for index = \string#figures, 1, -1 do
+            if excluded[figures[index]] then table.remove(figures, index) end
+        end}
+\else
+    \newcommand{\headingfont}{\sffamily\bfseries}
+    \newcommand{\bodyfont}{\ttfamily}
+\fi
+\florilegiumtheme{math}
+\setlength{\parindent}{0pt}
+\setlength{\fboxsep}{0pt}
+\setlength{\fboxrule}{3pt}
+
+\newcommand{\faxnumber}{39839}
+
+\begin{document}
+\makeatletter
+\mathcode`\(=\header@lparen
+\mathcode`\)=\header@rparen
+\mathcode`\[=\header@lbrack
+    \mathcode`\]=\header@rbrack
+\mathcode`\|=\header@bar
+\makeatother
+\thispagestyle{empty}
+\florilegiumon
+\raggedright
+
+{\headingfont
+    \resizebox{10.1cm}{!}{FaX us}\hfill\raisebox{0.2cm}{\includegraphics[height=2.6cm]{assets/logo.pdf}}\par
+    \vspace{8mm}
+    \resizebox{8.8cm}{!}{LaTeX}\par}
+\vspace{9mm}
+{\bodyfont\bfseries\fontsize{16}{23}\selectfont We compile it and fax it back.\par}
+
+\vfill
+{\bodyfont\bfseries\fontsize{12.6}{18}\selectfont
+    \textbackslash[ \textbackslash int\_M d\textbackslash omega = \textbackslash int\_\{\textbackslash partial M\} \textbackslash omega \textbackslash]\par}
+\vspace{6mm}
+\fbox{\makebox[\dimexpr\linewidth-2\fboxrule]{\rule[-2.6cm]{0pt}{5.6cm}%
+        \fontsize{46}{50}\selectfont $\displaystyle \int_M d\omega = \int_{\partial M} \omega$}}\par
+
+\vfill
+\fbox{\makebox[\dimexpr\linewidth-2\fboxrule]{\rule[-0.8cm]{0pt}{4.7cm}%
+        \headingfont\resizebox{0.88\linewidth}{!}{\faxnumber}}}\par
+\vspace{7mm}
+{\bodyfont\bfseries\fontsize{11}{16}\selectfont Print the snippet in a large monospace font.\\Handwriting does not work yet.\par}
+\end{document}

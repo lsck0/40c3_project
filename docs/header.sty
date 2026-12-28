@@ -1,0 +1,1462 @@
+\NeedsTeXFormat{LaTeX2e}[2022-11-01]
+\ProvidesPackage{header}
+
+% ---- options -----------------------------------------------------------------
+
+\DeclareKeys[header]{
+    algorithms.if  = header@algorithms,
+    asymptote.if   = header@asymptote,
+    autolabels.if  = header@autolabels,
+    backref.if     = header@backref,
+    book.if        = header@book,
+    cards.if       = header@cards,
+    code.if        = header@code,
+    diagrams.if    = header@diagrams,
+    florilegium.if = header@florilegium,
+    glossaries.if  = header@glossaries,
+    graphics.if    = header@graphics,
+    graphs.if      = header@graphs,
+    ids.if         = header@ids,
+    plots.if       = header@plots,
+    print.if       = header@print,
+    tikz.if        = header@tikz,
+}
+\ProcessKeyOptions[header]
+
+\ifheader@diagrams \header@tikztrue \fi
+\ifheader@graphs   \header@tikztrue \fi
+\ifheader@plots    \header@tikztrue \fi
+
+% ---- packages ----------------------------------------------------------------
+
+% a letter class, letter or scrlttr2, has no sections: no appendices, KOMA's own page styles, theorems counted alone
+\newif\ifheader@letter
+\@ifundefined{c@section}{\header@lettertrue}{}
+% #1 in lwarp's html run, #2 in print
+\@ifpackageloaded{lwarp}{\let\header@ifhtml\@firstoftwo}{\let\header@ifhtml\@secondoftwo}
+
+\usepackage{amsmath, amssymb, amsthm, mathtools}
+\usepackage{aliascnt}
+\ifheader@letter\else\usepackage{appendix}\fi
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{centernot}
+% fvextra warns when csquotes comes first
+\usepackage{fvextra}
+\usepackage{csquotes}
+\usepackage{enumerate}
+\usepackage{epigraph}
+\usepackage{etoolbox}
+\usepackage{faktor}
+\ifheader@letter\else\usepackage{fancyhdr}\fi
+\usepackage{float}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+% tracking letterspaces every small caps run
+\usepackage[tracking=true]{microtype}
+\SetTracking{encoding={*}, shape=sc}{50}
+% after lmodern, which would take the math symbol fonts back; the html run sets its text in css, and lwarp rejects newpxtext's fontaxes
+\header@ifhtml{}{\usepackage[osf]{newpxtext}}
+% under lualatex the operator font is TU, which eulervm warns of on every build; its accents come below
+\ifdefined\directlua
+    \NewCommandCopy{\header@warningnoline}{\PackageWarningNoLine}
+    \renewcommand{\PackageWarningNoLine}[2]{\ifstrequal{#1}{eulervm}{}{\header@warningnoline{#1}{#2}}}
+    \usepackage[euler-digits]{eulervm}
+    \let\PackageWarningNoLine\header@warningnoline
+\else
+    \usepackage[euler-digits]{eulervm}
+\fi
+% eulervm declares the math accents only for an OT1, T1 or LY1 operator font, not lualatex's TU, and \mathring never
+\ifdefined\tilde
+    \DeclareMathAccent{\mathring}{\mathalpha}{operators}{6}
+\else
+    \DeclareSymbolFont{accents}{OT1}{qpl}{m}{n}
+    \DeclareMathAccent{\acute}{\mathalpha}{accents}{19}
+    \DeclareMathAccent{\grave}{\mathalpha}{accents}{18}
+    \DeclareMathAccent{\ddot}{\mathalpha}{accents}{127}
+    \DeclareMathAccent{\tilde}{\mathalpha}{accents}{126}
+    \DeclareMathAccent{\bar}{\mathalpha}{accents}{22}
+    \DeclareMathAccent{\breve}{\mathalpha}{accents}{21}
+    \DeclareMathAccent{\check}{\mathalpha}{accents}{20}
+    \DeclareMathAccent{\hat}{\mathalpha}{accents}{94}
+    \DeclareMathAccent{\dot}{\mathalpha}{accents}{95}
+    \DeclareMathAccent{\mathring}{\mathalpha}{accents}{23}
+\fi
+% Euler has no \hbar, and eulervm's warns on every use; set after eulervm's own begin-document hook
+\AtBeginDocument{\let\hbar\hslash}
+\usepackage{ragged2e}
+\usepackage{siunitx}
+% siunitx 3 dropped \angstrom from its units, this restores it without the deprecation warning
+\DeclareSIUnit{\angstrom}{\text{\AA}}
+\usepackage{verbatim}
+\usepackage{wrapfig}
+\usepackage{xcolor}
+% the g argument type of \todo and \derivative, which the kernel alone rejects
+\usepackage{xparse}
+\usepackage{xurl}
+
+% #1 in English, #2 in German, expandable
+\let\header@lang\@firstoftwo
+\ExplSyntaxOn
+\cs_if_exist:NT \languagename
+{
+    \clist_map_inline:nn { ngerman, german, naustrian, austrian, nswissgerman, swissgerman }
+    { \str_if_eq:VnT \languagename {#1} { \cs_set_eq:NN \header@lang \@secondoftwo } }
+}
+
+% the list of todos prints only when the last run wrote one, so a book without todos has no empty Todos chapter
+\tl_new:N \l_header_file_tl
+\cs_new_protected:Npn \header@iftodos #1#2
+{
+    % read without an end of line character, else an empty file gives \par and counts as a todo
+    \file_get:nnNF { \c_sys_jobname_str .tdo } { \int_set:Nn \tex_endlinechar:D { -1 } } \l_header_file_tl
+        { \tl_clear:N \l_header_file_tl }
+    \tl_if_blank:VTF \l_header_file_tl {#2} {#1}
+}
+\ExplSyntaxOff
+
+\def\todo@ctx{}
+\def\todo@prev{}
+
+\PassOptionsToPackage{nameinlink}{cleveref}
+\header@lang{}{\PassOptionsToPackage{ngerman}{cleveref}}
+% #1 the counter, #2 #3 its English name and plural, #4 #5 its German ones; a beamer talk loads cleveref only after its theorems
+\newcommand{\header@crefname}[5]{%
+    \AddToHook{package/cleveref/after}{\header@lang{\crefname{#1}{#2}{#3}}{\crefname{#1}{#4}{#5}}}}
+\@ifclassloaded{beamer}{
+    \NewDocumentCommand{\todo}{g}{\textcolor{red}{\textbf{TODO}\IfValueT{#1}{: #1}}}
+}{
+    % imakeidx redefines theindex, which a letter class lacks
+    \ifheader@letter\newenvironment{theindex}{}{}\fi
+    \usepackage[noautomatic]{imakeidx}
+    \let\imki@finalmessage\@gobble
+    \usepackage{todonotes}
+
+    \pretocmd{\@endtheorem}{\global\let\todo@ctx\todo@prev}{}{}
+    % lwarp relaxes \phantomsection, its own anchor, defined only in the html run, is what the web list of todos links to
+    \newcommand{\todo@mark}[2]{%
+        \ifdefined\LWR@phantomsection\LWR@phantomsection\else\phantomsection\fi\addcontentsline{tdo}{todo}{#1}%
+        \textcolor{red}{\textbf{TODO}\ifx\\#2\\\else: #2\fi}}
+    \RenewDocumentCommand{\todo}{g}{%
+        \IfNoValueTF{#1}
+        {\todo@mark{\todo@ctx}{}}
+        {\todo@mark{\todo@ctx: #1}{#1}}}
+    \@ifclassloaded{amsart}{
+        \RenewDocumentCommand{\listoftodos}{O{\@todonotes@todolistname}}{\@starttoc{tdo}{#1}}
+    }{
+        % listed in the contents like the other unnumbered front matter chapters
+        \@ifundefined{chapter}{}{
+            % without todos the tdo file is still opened, in a discarded box, so this run's todos reach it
+            \RenewDocumentCommand{\listoftodos}{O{\@todonotes@todolistname}}{%
+                \header@iftodos
+                {\chapter*{#1}\addcontentsline{toc}{chapter}{#1}\markboth{#1}{#1}\@starttoc{tdo}}
+                {\setbox\z@\vbox{\@starttoc{tdo}}}}
+        }
+    }
+
+    % opt-in, its cited on page lists change the look of the bibliography
+    \ifheader@backref \PassOptionsToPackage{pagebackref}{hyperref} \fi
+    \usepackage{hyperref}
+    % a reader sees what can be followed without the page turning colorful; contents, trees and index stay in ink, being all links
+    \definecolor{header@link}{HTML}{2F4D73}
+    \definecolor{header@cite}{HTML}{2F6359}
+    \header@ifhtml{
+        \hypersetup{hidelinks}
+        \newcommand{\header@quietlinks}{}
+        \newcommand{\headerindexlink}[2]{#2}
+    }{
+        \hypersetup{colorlinks, linkcolor=header@link, citecolor=header@cite, urlcolor=header@cite, bookmarksnumbered}
+        \newcommand{\header@quietlinks}{\hypersetup{linkcolor=black}}
+        \newcommand{\headerindexlink}[2]{\hyperlink{#1}{\textcolor{black}{#2}}}
+    }
+    \newcommand{\headerindexkind}[1]{\unskip\ (#1)}
+    \usepackage{bookmark}
+    \ifheader@backref\header@ifhtml{}{%
+        % each entry of the bibliography ends with the pages that cite it, a work no page cites lists none
+        \renewcommand*{\backrefalt}[4]{%
+            \ifcase#1\or{\footnotesize Cited on page #2.}\else{\footnotesize Cited on pages #2.}\fi}}\fi
+    % the math alphabets as their bare letters, where bookmarks and lwarp's labels take only text
+    \newcommand{\header@plainalphabets}{%
+        \let\mathbb\@firstofone \let\mathcal\@firstofone \let\mathfrak\@firstofone
+        \let\mathsf\@firstofone \let\mathbf\@firstofone \let\mathrm\@firstofone}
+    \pdfstringdefDisableCommands{%
+        \let\HyPsd@CatcodeWarning\@gobble
+        \header@plainalphabets
+        \def\H{H}\def\L{L}\def\O{O}\def\P{P}\def\S{S}}
+    \@ifundefined{chapter}{}{\AtBeginDocument{%
+        \ifdefined\BRorg@thebibliography\def\header@tempa{\BRorg@thebibliography}\else\def\header@tempa{\thebibliography}\fi
+        \expandafter\patchcmd\header@tempa{\chapter*{\bibname}}{\chapter*{\bibname}\addcontentsline{toc}{chapter}{\bibname}}{}
+        {\PackageWarning{header}{cannot add the bibliography to the toc}}}}
+    \newcommand{\header@etalchar}[1]{\textsuperscript{#1}}
+    \header@ifhtml{%
+        \AtBeginEnvironment{thebibliography}{\let\etalchar\header@etalchar}%
+        % lwarp \edef's the labels its index links point at, where a math alphabet in a note's title errors outside math
+        \AtBeginEnvironment{theindex}{\header@plainalphabets}%
+        \AtBeginDocument{\let\phantomsection\relax}}{}
+    \providecommand*{\ForceHTMLPage}{}
+    % the back matter is no part's chapters; written at once, as \addtocontents lands after the first \include's entries
+    \@ifundefined{backmatter}{}{\apptocmd{\backmatter}{\bookmarksetup{startatroot}\header@ifhtml{}{%
+        \immediate\write\@auxout{\string\@writefile{toc}{\string\addvspace{2.25em \string\@plus\string\p@}}}}}{}{}}
+    \usepackage{cleveref}
+
+    \AddToHook{begindocument/before}{\makeindex[intoc, title=Index]}
+}
+
+% ---- optional packages -------------------------------------------------------
+
+\ifheader@tikz
+    \RequirePackage{tikz}
+    \usetikzlibrary{3d, arrows.meta, calc, decorations.markings, decorations.pathmorphing, intersections, patterns,
+        positioning}
+    % the active " of a German babel would break tikz-cd's quoted labels
+    \usetikzlibrary{babel}
+\fi
+
+\ifheader@plots
+    \RequirePackage{pgfplots}
+    \pgfplotsset{compat=1.18}
+\fi
+
+\ifheader@graphics
+    \RequirePackage{graphicx}
+\fi
+
+% lwarp sets \hfill to a \qquad, which would leave the leaders of \xrightarrow and \underbrace in its images without glue
+\header@ifhtml{
+    \def\header@hfill{\let\hfill\header@fillglue}
+    \def\header@fillglue{\hskip\z@\@plus1fill\relax}
+    \AtBeginDocument{
+        \pretocmd{\rightarrowfill@}{\header@hfill}{}{}
+        \pretocmd{\leftarrowfill@}{\header@hfill}{}{}
+        \pretocmd{\leftrightarrowfill@}{\header@hfill}{}{}
+        \pretocmd{\upbracefill}{\header@hfill}{}{}
+        \pretocmd{\downbracefill}{\header@hfill}{}{}
+    }
+}{}
+
+\ifheader@diagrams
+    \RequirePackage{tikz-cd}
+    % tikzcd reads its own options, as an argument here would fix the cells' catcodes too early; a \label is held back until after the matrix
+    \def\header@diagramlabel{}
+    \def\header@diagramlabels{%
+        \global\let\header@diagramlabel\@empty
+        \let\header@savedlabel\label
+        \renewcommand\label[2][]{\gdef\header@diagramlabel{##2}}%
+    }
+    \def\header@diagramlabelset{%
+        \ifx\header@diagramlabel\@empty\else
+            \expandafter\header@savedlabel\expandafter{\header@diagramlabel}%
+            \global\let\header@diagramlabel\@empty
+        \fi
+    }
+    % #1 the environment, #2 #3 what opens and closes the display round the matrix
+    \newcommand{\header@diagramdeclare}[3]{\newenvironment{#1}
+        {#2\header@diagramlabels\begin{tikzcd}}{\end{tikzcd}#3\ignorespacesafterend}}
+    % MathJax cannot draw tikz-cd, so lwarp renders a centered tikzcd as an image, a numbered one stepping the counter as in print
+    \header@ifhtml{
+        \header@diagramdeclare{diagram}{\crefalias{equation}{diagram}\begin{center}\refstepcounter{equation}}
+            {\header@diagramlabelset\end{center}}
+        \header@diagramdeclare{diagram*}{\begin{center}}{\end{center}}
+    }{
+        \header@diagramdeclare{diagram}{\crefalias{equation}{diagram}\begin{equation}}
+            {\header@diagramlabelset\end{equation}}
+        \header@diagramdeclare{diagram*}{\begin{equation*}}{\end{equation*}}
+    }
+\fi
+
+% the next picture's alt text in the html run; without one scripts/build.nu names it after its note
+\header@ifhtml{\newcommand{\alttext}[1]{\ThisAltText{#1}}}{\newcommand{\alttext}[1]{}}
+
+\ifheader@graphs
+    \tikzset{
+        graph node/.style  = {draw, rounded corners=2pt, fill=teal!5, font=\scriptsize, align=center, inner sep=1pt,
+                              execute at begin node={\hyphenpenalty=10000 }},
+        graph prior/.style = {draw=black!40, fill=none, dashed, text=black!70, fill opacity=0.5, text opacity=1},
+        graph edge/.style  = {-{Stealth[length=1.5mm]}, draw=black!55, line width=0.35pt},
+    }
+    \newcommand{\graphnodetext}[2]{#2}
+    % grey corner specks keep the margin, pdfcrop ignores white ink
+    \NewDocumentCommand{\graphlayout}{O{}m}{\begin{tikzpicture}[#1]\@input{#2.tikz}%
+        \fill[black!1] ([shift={(-2pt,-2pt)}]current bounding box.south west) circle (0.01pt);%
+        \fill[black!1] ([shift={(2pt,2pt)}]current bounding box.north east) circle (0.01pt);%
+    \end{tikzpicture}}
+    \definecolor{header@tree@foundations}{RGB}{74,111,165}
+    \definecolor{header@tree@analysis}{RGB}{52,128,110}
+    \definecolor{header@tree@algebra}{RGB}{128,78,140}
+    \definecolor{header@tree@applied}{RGB}{184,124,36}
+    \definecolor{header@tree@physics}{RGB}{176,74,74}
+    % a prior from another tree sets class prior first, so it keeps its own tree's color, dashed and paler
+    \tikzset{
+        graph home/.style = {graph home-#1/.style={draw=header@tree@#1!70, fill=header@tree@#1!12}},
+        graph home/.list  = {foundations, analysis, algebra, applied, physics},
+    }
+    % one swatch per tree and one for a prior, as a key above the trees
+    \newcommand{\header@treeswatch}[1]{\tikz[baseline=-0.6ex]\node[graph node, #1, minimum width=1.4em,
+        minimum height=0.9em, inner sep=0pt] {};\,}
+    \newcommand{\header@treekey}[2]{\header@treeswatch{graph home-#1}#2}
+    \newcommand{\header@treelegend}{%
+        \scriptsize
+        \header@treekey{foundations}{Foundations}\quad
+        \header@treekey{analysis}{Analysis, Topology, Lie Theory and Geometry}\quad
+        \header@treekey{algebra}{Categories, Algebra and Number Theory}\\[0.4ex]
+        \header@treekey{applied}{Discrete Mathematics, Probability, Finance, Numerics and Computation}\quad
+        \header@treekey{physics}{Theoretical Physics}\quad
+        \header@treeswatch{graph prior} from another tree}
+    % scripts/build.nu draws the key and the trees on the site as svg from the same .tikz layouts
+    \newcommand{\dependencytreelegend}{%
+        \header@ifhtml{}{\begin{center}\header@treelegend\end{center}}}
+    \newsavebox\header@treebox
+    \newcommand{\dependencytree}[2]{%
+        \begin{center}\begin{minipage}{\linewidth}\centering
+            \header@ifhtml{}{%
+                \renewcommand{\graphnodetext}[2]{%
+                    \ifcsname r@chapter:##1\endcsname\hyperref[chapter:##1]{##2}\else{\itshape\color{black!45}##2}\fi}}%
+            \tikzset{graph node/.append style={font=\scriptsize}}\header@quietlinks
+            % scripts/build.nu finds a tree by its bold title and draws it after it
+            \header@ifhtml{\textbf{#1}\par}{%
+                {\large #1}\par\medskip
+                % shrunk to the page, an unbreakable box taller than the page sends latex into endless empty pages
+                \sbox\header@treebox{\graphlayout{#2}}%
+                \ifdim\dimexpr\ht\header@treebox+\dp\header@treebox\relax>0.82\textheight
+                    \resizebox*{!}{0.82\textheight}{\usebox\header@treebox}%
+                \else\ifdim\wd\header@treebox>\linewidth
+                    \resizebox{\linewidth}{!}{\usebox\header@treebox}%
+                \else\usebox\header@treebox\fi\fi}%
+        \end{minipage}\end{center}%
+        \vspace{0pt plus 1fil}}
+\fi
+
+\ifheader@code
+    \RequirePackage{minted}
+    \setminted{linenos=true, breaklines=true}
+\fi
+
+\ifheader@algorithms
+    \RequirePackage[linesnumbered,commentsnumbered]{algorithm2e}
+    \header@crefname{algocf}{Algorithm}{Algorithms}{Algorithmus}{Algorithmen}
+\fi
+
+\ifheader@asymptote
+    \RequirePackage{asymptote}
+\fi
+
+\ifheader@glossaries
+    \RequirePackage[toc,nogroupskip,nonumberlist]{glossaries}
+    \AddToHook{begindocument/before}{\makeglossaries}
+    \header@ifhtml{
+        % lwarp sets the symbols outside math mode, where \H, \L, \O, \P, \S are text accents and \underline is an html tag
+        \renewcommand*{\glossarypreamble}{%
+            \def\H{\mathbb{H}}\def\L{\mathbb{L}}\def\O{\mathbb{O}}\def\P{\mathbb{P}}\def\S{\mathbb{S}}%
+            \ifdefined\LWR@origunderline\LetLtxMacro\underline\LWR@origunderline\fi}
+    }{
+        % symbol and description in two columns, so the descriptions line up
+        \setglossarystyle{long}
+        \setlength{\glsdescwidth}{0.63\linewidth}
+        % flush with the left margin, descriptions ragged right, as justifying the narrow column hyphenates them
+        \renewenvironment{theglossary}{%
+            \header@tablefigures\setlength{\LTleft}{0pt}\setlength{\LTright}{0pt plus 1fill}%
+            \begin{longtable}{@{}l@{\hspace{1.5em}}>{\raggedright\arraybackslash}p{\glsdescwidth}@{}}}%
+            {\end{longtable}}
+        % a sort key begins with the letter of the notation's part, which \<letter>groupname names
+        \renewcommand*{\glsgroupheading}[1]{%
+            \multicolumn{2}{@{}l}{\rule{0pt}{3.5ex}\scshape\glsgetgrouptitle{#1}}\\*[0.6ex]}
+    }
+    % the precompiled preamble drops \newglossary's deferred aux line, without which makeglossaries finds no glossary
+    \AddToHook{begindocument/end}{%
+        \protected@write\@auxout{}{\string\providecommand\string\@newglossary[4]{}}%
+        \forallglossaries{\header@glossarytype}{%
+            \protected@write\@auxout{}{\string\@newglossary{\header@glossarytype}%
+                {\csname @glotype@\header@glossarytype @log\endcsname}%
+                {\csname @glotype@\header@glossarytype @in\endcsname}%
+                {\csname @glotype@\header@glossarytype @out\endcsname}}}}
+\fi
+
+% a heading switches the margin on for its page and every shipout off again
+\ifheader@florilegium
+    \ifdefined\directlua\header@ifhtml{\header@florilegiumfalse}{}\else\header@florilegiumfalse\fi
+    \IfFileExists{florilegium.sty}{}{\PackageWarning{header}{florilegium.sty not found, no ornaments}\header@florilegiumfalse}
+\fi
+% outside the block, so a skipped block still pairs the \fi of its \ifheader@ornament
+\newif\ifheader@ornament
+\ifheader@florilegium
+    % the garden ages from spring at the front of the book to autumn at the back
+    \RequirePackage[grown, nomargin, aging, theme=geometric, intensity=0.75]{florilegium}
+    % #1 how full the garden of the next opener grows, #2 how far down the margin it reaches, both 0 to 1
+    \newcommand{\header@florilegiumgarden}[2]{\directlua{florilegium.density = #1 florilegium.reach = #2}}
+    % the garden only on a page \florilegiumon flagged, so plain pages skip its picture. nomargin makes \florilegiumon a no-op
+    \AddToShipoutPictureBG{\ifheader@ornament\AtPageLowerLeft{\put(-\hoffset,\voffset){\florilegium@growngarden}}\fi}
+    \renewcommand{\florilegiumon}{\global\header@ornamenttrue}
+    % the notes' link blue and gilt, so the margin reads as part of the page
+    \definecolor{ink}{HTML}{2F4D73}
+    \definecolor{accent}{HTML}{B08D57}
+    % the garden keeps a wider berth from the text than its 4mm, which the 3cm margin of the notes lets leaves cross
+    \directlua{local geometry = florilegium.geometry
+        florilegium.geometry = function() local g = geometry() g.colright = g.textleft - 0.9 return g end
+        % a garden short of the full margin grows from the top down and drops the footer band
+        florilegium.reach = 1
+        local grow = require("florilegium-grow")
+        local regions = grow.regions
+        grow.regions = function(g, layout)
+            local rects, col, foot, spill, fx1 = regions(g, layout)
+            if florilegium.reach < 1 then
+                col[2] = col[4] - (col[4] - col[2]) * florilegium.reach
+                foot, rects = {col[1], col[2], col[3], col[2] + 0.01}, {col}
+            end
+            return rects, col, foot, spill, fx1
+        end}
+    \AddToHook{cmd/maketitle/before}{\header@florilegiumgarden{0.65}{1}\florilegiumon}
+    % the title page and part I share page 1, so each part seeds its own figures; on after the heading, past the clear page before it
+    \AddToHook{cmd/part/before}{\xdef\florilegiumseed{\the\numexpr\value{part}+2\relax}}
+    \AddToHook{cmd/header@partopened/after}{\header@florilegiumgarden{0.8}{0.55}\florilegiumon}
+    % after the heading, past the clear page before it; the density follows the golden ratio, so neighboring openers differ
+    \newcommand{\header@chapteropened}{\gdef\florilegiumseed{}%
+        \header@florilegiumgarden{0.35 + 0.3 * math.fmod(\the\value{chapter} * 0.618034, 1)}{0.18}\florilegiumon}
+    \AddToHook{shipout/after}{\global\header@ornamentfalse}
+\fi
+
+\ifheader@book
+    \RequirePackage{titlesec}
+    % a class without chapters, amsart or article, keeps its own chapter and part heads
+    \@ifundefined{chapter}{}{
+        % no rules: a letterspaced small caps label, a large light title
+        \titleformat{\chapter}[display]
+        {\normalfont\filright}
+        {\scshape\small\textls[120]{\chaptertitlename\ \thechapter}}{1ex}
+        {\Huge}[\header@chapteropened]
+        \providecommand{\header@chapteropened}{}
+        \titlespacing*{\chapter}{0pt}{10pt}{28pt}
+        % the part page as light as a chapter's: the label in small caps, the title in regular weight
+        \titleformat{\part}[display]{\normalfont\filcenter}{\Large\scshape\partname\ \thepart}{20pt}{\Huge}
+            [\header@partopened]
+        \providecommand{\header@partopened}{}
+        \header@ifhtml{}{
+            % a part's page holds its title, its introduction and its list of chapters, set when the first chapter clears the page
+            \titleclass{\part}{top}
+            \titlespacing*{\part}{0pt}{0.12\textheight}{0.06\textheight}
+            \assignpagestyle{\part}{empty}
+            \renewcommand{\header@partopened}{\thispagestyle{empty}\gdef\header@partpending{x}}
+            \gdef\header@partpending{}
+            \AddToHook{cmd/clearpage/before}{%
+                \ifx\header@partpending\@empty\else
+                    \gdef\header@partpending{}\global\leftskip\z@\global\rightskip\z@\header@partcontents\fi}
+            % a blank verso before an opener carries no running head
+            \renewcommand{\cleardoublepage}{%
+                \clearpage\if@twoside\ifodd\c@page\else\hbox{}\thispagestyle{empty}\newpage\fi\fi}
+        }
+        \renewcommand{\chaptermark}[1]{\markboth{\thechapter.\ #1}{}}
+    }
+    % a page may break between a heading and the ruled description after it, which would strand the heading
+    \RequirePackage{needspace}
+    \pretocmd{\section}{\needspace{8\baselineskip}}{}{}
+    \pretocmd{\subsection}{\needspace{5\baselineskip}}{}{}
+    % light like the chapter title: sections in regular weight, subsections in italic
+    \titleformat{\section}{\normalfont\Large}{\thesection}{1em}{}
+    \titleformat{\subsection}{\normalfont\large\itshape}{\thesubsection}{1em}{}
+    \setcounter{tocdepth}{2}
+    \setcounter{secnumdepth}{3}
+
+    \setlength{\headheight}{12pt}
+    \pagestyle{fancy}
+    \fancyhf{}
+    \renewcommand{\sectionmark}[1]{\markright{\thesection\ #1}}
+    % small caps without a rule, as the chapter headings have none
+    \fancyhead[LE]{\small\thepage\qquad\scshape\MakeLowercase{\leftmark}}
+    \fancyhead[RO]{\small\scshape\MakeLowercase{\rightmark}\qquad\upshape\thepage}
+    \renewcommand{\headrulewidth}{0pt}
+    \renewcommand{\footrulewidth}{0pt}
+    \fancypagestyle{plain}{%
+        \fancyhf{}%
+        \fancyfoot[LE,RO]{\small\thepage}%
+        \renewcommand{\headrulewidth}{0pt}%
+    }
+\fi
+
+% ---- automatic labels --------------------------------------------------------
+
+\ExplSyntaxOn
+\tl_new:N   \l_al_label_tl
+\tl_new:N   \l_al_cat_tl
+\tl_new:N   \l_al_title_tl
+\int_new:N  \l_al_repeat_int
+\seq_new:N  \l_al_note_seq
+\str_new:N  \l_al_slug_str
+\bool_new:N \l_al_dash_bool
+
+\regex_const:Nn \c_al_id_regex { \A [0-9A-F]{5} \Z }
+
+% n, as str_map hands over spaces too
+\prg_new_conditional:Npnn \al_if_alnum:n #1 { TF }
+{
+    \if_int_compare:w `#1 < `0 ~ \prg_return_false: \else:
+        \if_int_compare:w `#1 > `z ~ \prg_return_false: \else:
+            \if_int_compare:w `#1 > `9 ~
+                \if_int_compare:w `#1 < `a ~ \prg_return_false: \else: \prg_return_true: \fi:
+            \else: \prg_return_true: \fi: \fi: \fi:
+}
+
+% count first, so the regex only runs for the rare 5 token note
+\prg_new_protected_conditional:Npnn \al_if_id:n #1 { TF }
+{
+    \int_compare:nNnTF { \tl_count:n {#1} } = { 5 }
+    { \regex_match:NnTF \c_al_id_regex {#1} { \prg_return_true: } { \prg_return_false: } }
+    { \prg_return_false: }
+}
+
+% $\mathbb{R}$ slugs to r
+\clist_map_inline:nn { \mathbb, \mathcal, \mathfrak, \mathrm, \mathsf, \mathbf, \mathit, \mathtt }
+{ \text_declare_purify_equivalent:Nn #1 { \use:n } }
+
+% amsart's unnumbered toc entries \tocsection{<name>}{}{<title>}, title wrapped by hyperref's \Sectionformat, slug to <title>
+\clist_map_inline:nn { \tocpart, \tocchapter, \tocsection, \tocsubsection, \tocappendix }
+{ \text_declare_expand_equivalent:Nn #1 { \use_iii:nnn } }
+\text_declare_expand_equivalent:Nn \Sectionformat         { \use_i:nn }
+\text_declare_expand_equivalent:Nn \Hy@SectionAnchorHref  { \use_none:n }
+
+% replaced before \lowercase, as T1's lccodes would turn the utf-8 lead byte of a letter into another byte
+\clist_const:Nn \c_al_translit_clist
+{
+    á/a, à/a, â/a, ä/a, å/a, ã/a, Á/a, À/a, Â/a, Ä/a, Å/a, ç/c, ć/c, č/c, Ç/c, Č/c, ď/d, Ď/d,
+    é/e, è/e, ê/e, ë/e, ě/e, É/e, È/e, Ê/e, í/i, ì/i, î/i, ï/i, Í/i, ł/l, Ł/l, ñ/n, ń/n, ň/n,
+    ó/o, ò/o, ô/o, ö/o, õ/o, ø/o, ő/o, Ó/o, Ö/o, Ø/o, ř/r, Ř/r, ś/s, š/s, ß/ss, Ś/s, Š/s, ť/t,
+    ú/u, ù/u, û/u, ü/u, ů/u, ű/u, Ú/u, Ü/u, ý/y, ž/z, ź/z, ż/z, Ž/z
+}
+\cs_new_protected:Npn \al_translit:Nw #1#2 / #3 \q_stop { \str_replace_all:Nnn #1 {#2} {#3} }
+
+% only a string with a byte above 127, as the table is slow
+\cs_new_protected:Npn \al_transliterate:N #1
+{
+    \str_map_inline:Nn #1
+    {
+        \int_compare:nNnT { `##1 } > { 127 }
+            { \str_map_break:n { \clist_map_inline:Nn \c_al_translit_clist { \al_translit:Nw #1 ####1 \q_stop } } }
+    }
+}
+
+% \str_lowercase:n takes ten times as long
+\cs_new_protected:Npn \al_lowercase:N #1 { \use:e { \tex_lowercase:D { \str_set:Nn \exp_not:N #1 {#1} } } }
+
+% the title in #1 to its slug
+\cs_new_protected:Npn \al_slugify:N #1
+{
+    \str_set:NV \l_al_slug_str #1
+    \al_transliterate:N \l_al_slug_str
+    \al_lowercase:N \l_al_slug_str
+    \tl_clear:N #1
+    \bool_set_false:N \l_al_dash_bool
+    \str_map_inline:Nn \l_al_slug_str
+    {
+        \al_if_alnum:nTF {##1}
+        {
+            \bool_if:NT \l_al_dash_bool { \tl_put_right:Nn #1 {-} }
+            \bool_set_false:N \l_al_dash_bool
+            \tl_put_right:Nn #1 {##1}
+        }
+        { \tl_if_empty:NF #1 { \bool_set_true:N \l_al_dash_bool } }
+    }
+}
+
+% #1 the kind, #2 the title; a repeated title gets <slug>-2 and so on, and a starred env none, as it steps no counter
+\cs_new_protected:Npn \al_autolabel:nn #1#2
+{
+    \tl_set:Ne \l_al_cat_tl {#1}
+    \tl_if_in:NnF \l_al_cat_tl { * }
+    {
+        \tl_set:Nn \l_al_title_tl {#2}
+        \tl_remove_all:Nn \l_al_title_tl { $ }        % purify keeps $...$ verbatim
+        \tl_remove_all:Nn \l_al_title_tl { \protect } % and stops at \protect
+        \tl_set:Ne \l_al_title_tl { \exp_args:No \text_purify:n { \l_al_title_tl } }
+        \al_slugify:N \l_al_title_tl
+        \tl_if_empty:NF \l_al_title_tl
+        {
+            \tl_put_left:Ne \l_al_title_tl { \l_al_cat_tl : }
+            \tl_set_eq:NN \l_al_label_tl \l_al_title_tl
+            \int_set:Nn \l_al_repeat_int { 1 }
+            \bool_while_do:nn { \cs_if_exist_p:c { al@seen@ \l_al_label_tl } }
+            {
+                \int_incr:N \l_al_repeat_int
+                \tl_set:Ne \l_al_label_tl { \l_al_title_tl - \int_use:N \l_al_repeat_int }
+            }
+            \cs_gset:cpn { al@seen@ \l_al_label_tl } {}
+            \exp_args:No \label { \l_al_label_tl }
+        }
+    }
+}
+\cs_generate_variant:Nn \al_autolabel:nn { nV }
+
+% ids are unique by construction, so a repeat is a copied \begin line
+\cs_new_protected:Npn \al_autolabelid:nn #1#2
+{
+    \tl_set:Ne \l_al_cat_tl {#1}
+    \tl_if_in:NnF \l_al_cat_tl { * }
+    {
+        \cs_if_exist:cT { al@seen@ \l_al_cat_tl : #2 }
+        { \PackageError{header}{duplicate~id~#2~for~#1}{Remove~the~copy's~id~and~rebuild~to~stamp~a~new~one.} }
+        \cs_gset:cpn { al@seen@ \l_al_cat_tl : #2 } {}
+        \exp_args:Ne \label { \l_al_cat_tl : #2 }
+        \label {#2}
+    }
+}
+
+% a head is name, name|id or id; the id follows the last |, so a name may contain |
+\cs_new_protected:Npn \al_note_split:n #1
+{
+    \seq_set_split:Nnn \l_al_note_seq { | } {#1}
+    \seq_pop_right:NN \l_al_note_seq \al@noteid
+    \exp_args:NV \al_if_id:nTF \al@noteid
+        { \tl_set:Ne \al@notename { \seq_use:Nn \l_al_note_seq { | } } }
+        { \tl_clear:N \al@noteid \tl_set:Nn \al@notename {#1} }
+}
+
+% an entry ends with its kind and number, so notes of one title stay apart
+\clist_const:Nn \c_al_index_envs_clist { axiom, conjecture, corollary, definition, lemma, proposition, theorem }
+\tl_new:N   \l_al_index_env_tl
+\tl_new:N   \g_al_index_kind_tl
+\tl_new:N   \g_al_index_href_tl
+\str_new:N  \g_al_index_number_str
+\str_new:N  \g_al_index_title_str
+\seq_new:N  \g_al_index_terms_seq
+\seq_new:N  \l_al_index_number_seq
+\bool_new:N \l_al_index_skip_bool
+\bool_new:N \l_al_index_special_bool
+
+% a pass over the characters of the source: expansion fails on math in a term, and regular expressions took most of the time
+\str_const:Nn \c_al_index_dropped_str
+{
+    ,emph,operatorname,ensuremath,protect,left,right,v,u,c,k,b,d,r,t,
+    big,bigl,bigr,bigg,biggl,biggr,Big,Bigl,Bigr,Bigg,Biggl,Biggr,
+}
+\tl_const:Ne \c_al_index_special_tl { \tl_to_str:n { ! @ | " } }
+\tl_const:Ne \c_al_index_markup_tl { \tl_to_str:n { $ ^ _ } \c_left_brace_str \c_right_brace_str }
+\tl_const:Ne \c_al_index_spaces_tl { \c_space_tl \c_space_tl }
+\tl_new:N  \l_al_index_title_tl
+\str_new:N \l_al_index_plain_str
+\str_new:N \l_al_index_key_str
+\str_new:N \l_al_index_command_str
+\cs_new_eq:NN \al_index_char:n \use_none:n
+
+% the pass's three states: in text, after a backslash, and in a command's name, which ends at the space after it
+\cs_new_protected:Npn \al_index_char_text:n #1
+{
+    \str_if_eq:VnTF \c_backslash_str {#1}
+        { \cs_set_eq:NN \al_index_char:n \al_index_char_backslash:n }
+        { \str_put_right:Nn \l_al_index_plain_str {#1} }
+}
+\cs_new_protected:Npn \al_index_char_backslash:n #1
+{
+    \str_set:Nn \l_al_index_command_str {#1}
+    \cs_set_eq:NN \al_index_char:n \al_index_char_text:n
+    \int_compare:nNnT { \char_value_catcode:n { `#1 } } = { 11 }
+        { \cs_set_eq:NN \al_index_char:n \al_index_char_command:n }
+}
+\cs_new_protected:Npn \al_index_char_command:n #1
+{
+    \str_if_eq:nnTF {#1} { ~ }
+    {
+        \cs_set_eq:NN \al_index_char:n \al_index_char_text:n
+        \str_case:enF { \str_range:Nnn \l_al_index_command_str { 1 } { 4 } } { { math } { } { text } { } }
+        {
+            \exp_args:NNe \str_if_in:NnF \c_al_index_dropped_str { , \l_al_index_command_str , }
+                { \str_put_right:NV \l_al_index_plain_str \l_al_index_command_str }
+        }
+    }
+    { \str_put_right:Nn \l_al_index_command_str {#1} }
+}
+
+\cs_new:Npn \al_index_ascii:n #1 { \if_int_compare:w `#1 < 128 ~ \exp_not:n {#1} \fi: }
+\cs_new_protected:Npn \al_index_key:n #1
+{
+    \str_set:Nn \l_al_index_plain_str {#1}
+    \exp_args:NNV \tl_if_in:NnT \l_al_index_plain_str \c_backslash_str
+    {
+        \str_clear:N \l_al_index_plain_str
+        \cs_set_eq:NN \al_index_char:n \al_index_char_text:n
+        \str_map_inline:nn {#1} { \al_index_char:n {##1} }
+    }
+    \bool_set_false:N \l_al_index_special_bool
+    \tl_map_inline:Nn \c_al_index_special_tl
+    {
+        \tl_if_in:NnT \l_al_index_plain_str {##1}
+            { \bool_set_true:N \l_al_index_special_bool \str_remove_all:Nn \l_al_index_plain_str {##1} }
+    }
+    \tl_map_inline:Nn \c_al_index_markup_tl
+        { \tl_if_in:NnT \l_al_index_plain_str {##1} { \str_remove_all:Nn \l_al_index_plain_str {##1} } }
+    \exp_args:NNV \tl_replace_all:Nnn \l_al_index_plain_str \c_tilde_str { ~ }
+    \exp_args:NNV \tl_replace_all:Nnn \l_al_index_plain_str \c_al_index_spaces_tl { ~ }
+    \tl_trim_spaces:N \l_al_index_plain_str
+    % makeindex groups by the first byte of the key, so letters are transliterated and what is left above ascii is dropped
+    \str_set_eq:NN \l_al_index_key_str \l_al_index_plain_str
+    \al_transliterate:N \l_al_index_key_str
+    \str_set:Ne \l_al_index_key_str { \str_map_function:NN \l_al_index_key_str \al_index_ascii:n }
+    \al_lowercase:N \l_al_index_key_str
+    \clist_map_inline:nn { a, an, the }
+    {
+        \str_if_eq:eeT { \str_range:Nnn \l_al_index_key_str { 1 } { \str_count:n {##1} + 1 } } { ##1 \c_space_tl }
+        {
+            \str_set:Ne \l_al_index_key_str { \str_range:Nnn \l_al_index_key_str { \str_count:n {##1} + 2 } { -1 } }
+            \clist_map_break:
+        }
+    }
+}
+
+% the note's number, each part padded to four digits, so 4.1.2 sorts before 31.2.1. A starred note has none
+\cs_new_protected:Npn \al_index_number:
+{
+    \str_gclear:N \g_al_index_number_str
+    \tl_if_in:NnF \al@thmenv { * }
+    {
+        \seq_set_split:NnV \l_al_index_number_seq { . } \@currentlabel
+        \seq_map_inline:Nn \l_al_index_number_seq
+        {
+            \str_gput_right:Ne \g_al_index_number_str
+                { \prg_replicate:nn { \int_max:nn { 0 } { 4 - \str_count:n {##1} } } { 0 } \tl_to_str:n {##1} . }
+        }
+    }
+}
+
+% #1 the sort key, #2 the entry's text, #3 its kind and number
+\cs_new_protected:Npn \al_index_write:nnn #1#2#3
+{
+    \exp_args:Ne \index
+    {
+        #1 \c_space_tl \g_al_index_number_str @ \exp_not:n { \protect \headerindexlink } { \@currentHref }
+        { \exp_not:n {#2} } \exp_not:n { \protect \headerindexkind } { \exp_not:n {#3} }
+    }
+}
+
+% #1 the kind's name, #2 the title
+\cs_new_protected:Npn \al_index:nn #1#2
+{
+    \tl_if_in:NnT \@currenvir { * } { \phantomsection } % a starred note steps no counter, so has no anchor of its own
+    \tl_set:No \l_al_index_env_tl { \al@thmenv }
+    \tl_remove_all:Nn \l_al_index_env_tl { * }
+    \clist_if_in:NVT \c_al_index_envs_clist \l_al_index_env_tl
+    {
+        \al_index_number:
+        \tl_gset:Ne \g_al_index_kind_tl
+            { \exp_not:n {#1} \str_if_empty:NF \g_al_index_number_str { \exp_not:N \nobreakspace \@currentlabel } }
+        \seq_gclear:N \g_al_index_terms_seq
+        \tl_gset:Ne \g_al_index_href_tl { \@currentHref }
+        \al_index_key:n {#2}
+        \str_gset_eq:NN \g_al_index_title_str \l_al_index_key_str
+        % lwarp \edef's index entries, where a math alphabet like the \mathbb of $\K^n$ errors
+        \tl_set:Nn \l_al_index_title_tl {#2}
+        \cs_if_exist:NT \LWR@htmltag { \tl_set:Ne \l_al_index_title_tl { \text_purify:n {#2} } }
+        \bool_if:NT \l_al_index_special_bool { \regex_replace_all:nnN { [!@|"] } { \"\0 } \l_al_index_title_tl }
+        \exp_args:NVVV \al_index_write:nnn \l_al_index_key_str \l_al_index_title_tl \g_al_index_kind_tl
+    }
+}
+\cs_generate_variant:Nn \al_index:nn { nV }
+
+% capitals as in the titles, Self-Adjoint, but h-Cobordism, p-adic and small function words, unless first, stay lowercase
+\str_const:Nn \c_al_index_small_str
+    { ,a,an,and,as,at,but,by,for,from,in,into,nor,of,on,onto,or,over,per,the,to,up,upon,via,vs,with, }
+\seq_new:N  \l_al_index_words_seq
+\seq_new:N  \l_al_index_cased_seq
+\seq_new:N  \l_al_index_pieces_seq
+\bool_new:N \l_al_index_math_bool
+\bool_new:N \l_al_index_case_bool
+\prg_new_conditional:Npnn \al_if_lower:n #1 { p }
+{
+    \if_int_compare:w `#1 < `a ~ \prg_return_false: \else:
+        \if_int_compare:w `#1 > `z ~ \prg_return_false: \else: \prg_return_true: \fi: \fi:
+}
+\cs_generate_variant:Nn \al_if_lower_p:n { e }
+% #1 the place of the piece #2 between the word's hyphens
+\cs_new:Npn \al_index_capital:nn #1#2
+{
+    \bool_lazy_any:nTF
+    {
+        { \str_if_eq_p:nn {#2} { adic } }
+        { \tl_if_blank_p:n {#2} }
+        { ! \al_if_lower_p:e { \str_head:n {#2} } }
+        {
+            \int_compare_p:n { #1 = 1 < \seq_count:N \l_al_index_pieces_seq }
+            && \int_compare_p:n { \str_count:n {#2} = 1 }
+        }
+    }
+    { \exp_not:n {#2} }
+    { \str_uppercase:f { \tl_head:n {#2} } \exp_not:e { \tl_tail:n {#2} } }
+}
+% \l_al_index_case_bool holds on entry for the first word
+\cs_new_protected:Npn \al_index_word:n #1
+{
+    \exp_args:NNe \str_if_in:NnF \c_al_index_small_str { , \tl_to_str:n {#1} , }
+        { \bool_set_true:N \l_al_index_case_bool }
+    \bool_lazy_and:nnTF { \l_al_index_case_bool } { ! \l_al_index_math_bool }
+    {
+        \seq_set_split:Nnn \l_al_index_pieces_seq { - } {#1}
+        \seq_clear:N \l_tmpa_seq
+        \seq_map_indexed_inline:Nn \l_al_index_pieces_seq
+            { \seq_put_right:Ne \l_tmpa_seq { \al_index_capital:nn {##1} {##2} } }
+        \seq_put_right:Ne \l_al_index_cased_seq { \seq_use:Nn \l_tmpa_seq { - } }
+    }
+    { \seq_put_right:Nn \l_al_index_cased_seq {#1} }
+    \bool_set_false:N \l_al_index_case_bool
+    \str_map_inline:nn {#1} { \str_if_eq:nVT {##1} \c_dollar_str { \bool_set_inverse:N \l_al_index_math_bool } }
+}
+\cs_new_protected:Npn \al_index_titlecase:N #1
+{
+    \seq_set_split:NnV \l_al_index_words_seq { ~ } #1
+    \seq_clear:N \l_al_index_cased_seq
+    \bool_set_false:N \l_al_index_math_bool
+    \bool_set_true:N \l_al_index_case_bool
+    \seq_map_function:NN \l_al_index_words_seq \al_index_word:n
+    \tl_set:Ne #1 { \seq_use:Nn \l_al_index_cased_seq { ~ } }
+}
+
+% once per definition, not when it is the title, nor with a character makeindex reads as markup
+\cs_new_protected:Npn \al_index_term:n #1
+{
+    \al_index_key:n {#1}
+    \bool_set_eq:NN \l_al_index_skip_bool \l_al_index_special_bool
+    \str_if_empty:NT \l_al_index_key_str { \bool_set_true:N \l_al_index_skip_bool }
+    \str_if_eq:NNT \l_al_index_key_str \g_al_index_title_str { \bool_set_true:N \l_al_index_skip_bool }
+    \seq_if_in:NVT \g_al_index_terms_seq \l_al_index_key_str { \bool_set_true:N \l_al_index_skip_bool }
+    % amsmath sets an alignment twice, the first time only to measure it, and that pass writes nothing
+    \cs_if_exist:NT \ifmeasuring@ { \legacy_if:nT { measuring@ } { \bool_set_true:N \l_al_index_skip_bool } }
+    \tl_if_empty:NT \g_al_index_kind_tl { \bool_set_true:N \l_al_index_skip_bool }
+    \bool_if:NF \l_al_index_skip_bool
+    {
+        \seq_gput_right:NV \g_al_index_terms_seq \l_al_index_key_str
+        \tl_set:Nn \l_al_index_title_tl {#1}
+        \al_index_titlecase:N \l_al_index_title_tl
+        \cs_if_exist:NT \LWR@htmltag
+        {
+            \exp_args:NV \al_index_key:n \l_al_index_title_tl
+            \tl_set_eq:NN \l_al_index_title_tl \l_al_index_plain_str
+        }
+        % the term links to its definition, not to an aside inside it
+        \group_begin:
+            \tl_set_eq:NN \@currentHref \g_al_index_href_tl
+            \exp_args:NVVV \al_index_write:nnn \l_al_index_key_str \l_al_index_title_tl \g_al_index_kind_tl
+        \group_end:
+    }
+}
+
+% numbered titles carry class markup purify can't see through, so take \@currentlabelname, which is stale for unnumbered ones
+\cs_new_protected:Npn \al_toc_entry:nn #1#2
+{
+    \group_begin:
+    \tl_if_in:NnTF \@currentHref { * }
+    {
+        \tl_set:Nn \l_al_title_tl {#2}
+        \tl_set:Nn \@currentlabel {} % no stale section number in an unnumbered entry's label
+    }
+    { \tl_set:No \l_al_title_tl { \@currentlabelname } }
+    \clist_if_in:nnT { chapter, section, subsection } {#1} { \al_autolabel:nV {#1} \l_al_title_tl }
+    \group_end:
+}
+
+% #1 the kind, #2 a macro holding the title
+\newcommand{\AutoLabel}[2]{\ifheader@autolabels\al_autolabel:nV{#1}#2\fi}
+% scripts/build.nu and notes.js find a note in the html by the anchor LWR@nestspan:<id>, and published links use it
+\newcommand{\AutoLabelId}[2]{\ifheader@ids
+    \al_autolabelid:nn{#1}{#2}\header@ifhtml{\label{LWR@nestspan:#2}}{}\header@cardopen{#2}\fi}
+
+% ---- cards -------------------------------------------------------------------
+
+% read by scripts/build.nu: \header@card{begin|end}{id}{page}{x}{y}{mode}{left}, x and y in sp from the lower left corner, left in pt
+\newcommand{\header@cardbegin}[6]{}
+\newcommand{\header@cardend}[6]{}
+\newcommand{\header@cardgeometry}[5]{}
+\newcommand{\header@cardopen}[1]{}
+\newcommand{\header@cardclose}{}
+\ifheader@cards
+    \header@ifhtml{}{
+        \gdef\header@cardid{}
+        % luatex names pdftex's position primitives without the pdf prefix
+        \ifdefined\pdfsavepos\else\let\pdfsavepos\savepos\let\pdflastxpos\lastxpos\let\pdflastypos\lastypos\fi
+        \newcommand{\header@cardmark}[2]{%
+            \pdfsavepos
+            \edef\header@cardwrite{\noexpand\write\noexpand\@auxout{\string\header@card#1{#2}%
+                \unexpanded{{\the\ReadonlyShipoutCounter}{\the\pdflastxpos}{\the\pdflastypos}}{\ifvmode v\else h\fi}%
+                \unexpanded{{\the\dimexpr1in+\hoffset+\ifodd\c@page\oddsidemargin\else\evensidemargin\fi\relax}}}}%
+            \header@cardwrite}
+        \renewcommand{\header@cardopen}[1]{\xdef\header@cardid{#1}\header@cardmark{begin}{\header@cardid}}
+        \renewcommand{\header@cardclose}{%
+            \ifx\header@cardid\@empty\else\header@cardmark{end}{\header@cardid}\gdef\header@cardid{}\fi}
+        \AtBeginEnvironment{proof}{\header@cardclose}
+        \AtBeginDocument{\immediate\write\@auxout{\string\header@cardgeometry{\the\textwidth}%
+            {\the\dimexpr\paperheight-1in-\voffset-\topmargin-\headheight-\headsep-\textheight\relax}%
+            {\the\paperheight}{\the\dimexpr1in+\hoffset+\oddsidemargin\relax}{\the\textheight}}}
+    }
+\fi
+
+% always on, so a stamped [name|ID] never leaks |ID into \index as a page format
+\newcommand{\al@notesplit}[1]{\al_note_split:n{#1}}
+\newcommand{\al@tocentry}[2]{\al_toc_entry:nn{#1}{#2}}
+\newcommand{\al@index}[2]{\al_index:nV{#1}#2}
+\newcommand{\al@indexterm}[1]{\al_index_term:n{#1}}
+% a definition without a title sets no kind for its terms
+\newcommand{\al@indexreset}{\tl_gclear:N \g_al_index_kind_tl \str_gclear:N \g_al_index_title_str}
+\ExplSyntaxOff
+
+% expandable, the tdo write expands it
+\def\header@level@part{\header@lang{Part}{Teil}}
+\def\header@level@chapter{\header@lang{Chapter}{Kapitel}}
+\def\header@level@section{\header@lang{Section}{Abschnitt}}
+\def\header@level@subsection{\header@lang{Subsection}{Unterabschnitt}}
+\newcommand{\header@levelname}[1]{\ifcsname header@level@#1\endcsname\csname header@level@#1\endcsname\else#1\fi}
+
+% the book's chapters behind its parts for the lists on the part openers, see the chapters configuration below
+\newcommand{\header@ptcadd}[2]{}
+\newcommand{\header@partcontents}{}
+\providecommand{\briefcontents}[1]{}
+% hook \addcontentsline, wrapping \chapter or \section breaks titlesec; at begin document, after hyperref redefines it
+\AtBeginDocument{%
+    \let\header@addcontentsline\addcontentsline
+    \def\addcontentsline#1#2#3{%
+        \header@addcontentsline{#1}{#2}{#3}%
+        \ifstrequal{#1}{toc}{%
+            \gdef\todo@ctx{\header@levelname{#2} #3}%
+            \ifheader@autolabels\al@tocentry{#2}{#3}\fi
+            \header@ptcadd{#2}{#3}%
+        }{}%
+    }%
+}
+
+% ---- configuration -----------------------------------------------------------
+
+\setlength{\smallskipamount}{0.5em}
+% Palatino is wide and dark and wants a little more leading
+\linespread{1.05}
+% a paragraph whose inline math leaves no good break may loosen its lines rather than run into the margin
+\setlength{\emergencystretch}{3em}
+% no widows, orphans or hyphens across pages; pages end unevenly rather than stretch the space round displays
+\widowpenalty=10000
+\clubpenalty=10000
+\brokenpenalty=10000
+\raggedbottom
+% one space after a full stop, as abbreviations carry a thin space and sentences need no wider one
+\frenchspacing
+% columns of page numbers line up; under lualatex newpxtext's \tlfstyle takes an argument, so fontspec switches the figures
+\newcommand{\header@tablefigures}{%
+    \ifdefined\addfontfeatures\addfontfeatures{Numbers={Tabular, Lining}}\else\ifdefined\tlfstyle\tlfstyle\fi\fi}
+\providecommand{\header@quietlinks}{}
+\AddToHook{cmd/tableofcontents/before}{\begingroup\header@tablefigures\header@quietlinks}
+\AddToHook{cmd/tableofcontents/after}{\endgroup}
+\AtBeginEnvironment{theindex}{\header@tablefigures}
+% links, the bibliography's urls among them, in the text face rather than typewriter; the html run styles its own
+\header@ifhtml{}{\urlstyle{same}}
+
+% for a printed copy: 8 mm of the spine side disappear into a glued binding; on screen the shifted text looks lopsided
+\ifheader@print \@ifpackageloaded{geometry}{\geometry{bindingoffset=8mm}}{} \fi
+
+% lwarp rejects these, so html-bound text uses array instead
+\newcolumntype{L}{>{$}l<{$}}
+\newcolumntype{C}{>{$}c<{$}}
+\newcolumntype{R}{>{$}r<{$}}
+
+% outside the block below, whose catcodes are fixed before \ExplSyntaxOn could act
+\ExplSyntaxOn
+\fp_new:N \g_hw_points_fp
+\cs_new_protected:Npn \hw@addpoints #1
+{
+    \fp_gadd:Nn \g_hw_points_fp {#1}
+    \hfill (#1~\fp_compare:nNnTF {#1} = { 1 } { \pointname } { \pointsname })
+}
+\cs_new:Npn \hw@pointsused { \fp_use:N \g_hw_points_fp }
+\ExplSyntaxOff
+
+% .latexmkrc and scripts/lint.nu read the environment names from \newtheorem and these lines
+\newcommand{\header@theorems}{
+    \header@sharedtheorem{axiom}       {Axiom}       {Axioms}       {Axiom}       {Axiome}
+    \header@sharedtheorem{conjecture}  {Conjecture}  {Conjectures}  {Vermutung}   {Vermutungen}
+    \header@sharedtheorem{corollary}   {Corollary}   {Corollaries}  {Korollar}    {Korollare}
+    \header@sharedtheorem{definition}  {Definition}  {Definitions}  {Definition}  {Definitionen}
+    \header@sharedtheorem{example}     {Example}     {Examples}     {Beispiel}    {Beispiele}
+    \header@sharedtheorem{intuition}   {Intuition}   {Intuitions}   {Intuition}   {Intuitionen}
+    \header@sharedtheorem{lemma}       {Lemma}       {Lemmata}      {Lemma}       {Lemmata}
+    \header@sharedtheorem{proposition} {Proposition} {Propositions} {Proposition} {Propositionen}
+    \header@sharedtheorem{remark}      {Remark}      {Remarks}      {Bemerkung}   {Bemerkungen}
+    \header@sharedtheorem{exercise}    {Exercise}    {Exercises}    {Übung}       {Übungen}
+    \header@sharedtheorem{problem}     {Problem}     {Problems}     {Problem}     {Probleme}
+}
+
+% beamer defines some on one counter and the rest count with it; cleveref comes last, as a later \newtheorem breaks beamer's frames
+\@ifclassloaded{beamer}{
+    % the notheorems class option leaves no theorem to count with
+    \@ifundefined{theorem}{\newtheorem{theorem}{\header@lang{Theorem}{Satz}}}{}
+    \header@crefname{theorem}{Theorem}{Theorems}{Satz}{Sätze}
+    \newcommand{\header@sharedtheorem}[5]{%
+        \@ifundefined{#1}{\newaliascnt{#1}{theorem}\newtheorem{#1}[#1]{\header@lang{#2}{#4}}\aliascntresetthe{#1}}
+            {\AtBeginEnvironment{#1}{\crefalias{theorem}{#1}}}%
+        \header@crefname{#1}{#2}{#3}{#4}{#5}}
+    \header@theorems
+    \usepackage{cleveref}
+}{
+
+    % ---- theorems ------------------------------------------------------------
+
+    % no head punctuation after an id tag, the period is set by hand below
+    \newcommand{\header@thmhead}[3]{%
+        \al@notesplit{#3}%
+        \global\let\todo@prev\todo@ctx
+        \protected@xdef\todo@ctx{#1\ifx\\#2\\\else\ #2\fi
+            \ifx\al@notename\@empty\else\ (\unexpanded\expandafter{\al@notename})\fi}%
+        \thmname{#1}\thmnumber{ #2}%
+        \ifx\\#3\\.\else\thmnote{%
+            \ifx\al@notename\@empty\else\ ({\itshape\al@notename})\fi
+            \ifx\al@noteid\@empty.\else\ \header@idtag{\al@noteid}\fi}\fi
+        \ifx\al@notename\@empty\else\al@index{#1}{\al@notename}\AutoLabel{\al@thmenv}{\al@notename}\fi
+        \ifx\al@noteid\@empty\else\AutoLabelId{\al@thmenv}{\al@noteid}\fi}
+    \newtheoremstyle{indexed}{}{}{\normalfont}{}{\scshape}{}{ }{\header@thmhead{#1}{#2}{#3}}
+    % the html run keeps the indexed style, whose class names scripts/build.nu and notes.js look for
+    \definecolor{header@intuition}{HTML}{8E7A5C}
+    \header@ifhtml{\newcommand{\header@intuitionstyle}{indexed}}{%
+        \newtheoremstyle{indexedintuition}{}{}{\normalfont}{}{\scshape\color{header@intuition}}{}{ }%
+            {\header@thmhead{#1}{#2}{#3}}%
+        \newcommand{\header@intuitionstyle}{indexedintuition}}
+    \theoremstyle{indexed}
+    \newcommand{\header@idtag}[1]{{\normalfont\footnotesize\color{black!55}[\texttt{#1}]}}
+
+    % \ifheader@innote holds inside a statement and its proof, where a nested environment may set itself as an aside
+    \newif\ifheader@innote
+    \newcommand{\header@nestcheck}[1]{%
+        \ifheader@innote\ifcsname header@aside@#1\endcsname\csname header@aside@#1\endcsname\fi\fi}
+    % lwarp runs the head inside its LWR@nestspan wrapper, so \@currenvir there is not the theorem environment
+    \newcommand{\header@theoremnames}[3]{\newtheorem*{#1*}{#2}\crefname{#1}{#2}{#3}%
+        \AtBeginEnvironment{#1}{\def\al@thmenv{#1}\header@nestcheck{#1}\header@innotetrue}%
+        \AtBeginEnvironment{#1*}{\def\al@thmenv{#1*}\header@innotetrue}%
+        \AtEndEnvironment{#1}{\header@cardclose}}
+    % own counter aliased to theorem, so cleveref says Lemma, not Theorem
+    \newcommand{\header@theoremaliased}[3]{%
+        \newaliascnt{#1}{theorem}\newtheorem{#1}[#1]{#2}\aliascntresetthe{#1}\header@theoremnames{#1}{#2}{#3}}
+    \newcommand{\header@sharedtheorem}[5]{%
+        \ifstrequal{#1}{intuition}{\theoremstyle{\header@intuitionstyle}}{\theoremstyle{indexed}}%
+        \header@lang{\header@theoremaliased{#1}{#2}{#3}}{\header@theoremaliased{#1}{#4}{#5}}}
+
+    \header@lang{\newtheorem{theorem}{Theorem}\header@theoremnames{theorem}{Theorem}{Theorems}}
+        {\newtheorem{theorem}{Satz}\header@theoremnames{theorem}{Satz}{Sätze}}
+    \ifheader@letter\else\numberwithin{theorem}{section}\fi
+    \header@theorems
+
+    % an aside to the statement that holds it, whose card ends where it begins; its id and labels name that statement
+    \theoremstyle{\header@intuitionstyle}
+    \newtheorem*{intuition@aside}{Intuition}
+    \theoremstyle{indexed}
+    \newcommand{\header@asidebegin}{%
+        \header@cardclose\header@termsoff
+        \header@ifhtml{}{\par\begin{tcolorbox}[header@rule, left skip=1.5em, left=1em,
+            borderline west={0.4pt}{0pt}{black!25}, fontupper=\small]}%
+        \phantomsection\begin{intuition@aside}}
+    \newcommand{\header@asideend}{\end{intuition@aside}\header@ifhtml{}{\end{tcolorbox}}}
+    \newcommand{\header@aside@intuition}{\let\intuition\header@asidebegin\let\endintuition\header@asideend}
+
+    % the terms a definition emphasizes go into the index, an aside inside it is no definition
+    \NewDocumentCommand{\header@defemph}{m}{\header@origemph{#1}\al@indexterm{#1}}
+    \newcommand{\header@termson}{%
+        \ifx\emph\header@defemph\else\al@indexreset\let\header@origemph\emph\let\emph\header@defemph\fi}
+    \newcommand{\header@termsoff}{\ifx\emph\header@defemph\let\emph\header@origemph\fi}
+    \AtBeginEnvironment{definition}{\header@termson}
+    \AtBeginEnvironment{definition*}{\header@termson}
+
+    \header@crefname{diagram}  {Diagram}  {Diagrams}  {Diagramm}  {Diagramme}
+    \header@crefname{equation} {Equation} {Equations} {Gleichung} {Gleichungen}
+    \header@crefname{figure}   {Figure}   {Figures}   {Abbildung} {Abbildungen}
+    \header@crefname{section}  {Section}  {Sections}  {Abschnitt} {Abschnitte}
+    \header@crefname{task}     {Task}     {Tasks}     {Aufgabe}   {Aufgaben}
+
+    % ---- chapters ------------------------------------------------------------
+
+    \@ifundefined{chapter}{}{
+        % report has chapters but no \frontmatter, so all of it counts as main matter
+        \@ifundefined{if@mainmatter}{\newif\if@mainmatter\@mainmattertrue}{}
+        % the book's number boxes fit 9.9, a two digit chapter with ten sections writes 12.10 into its title
+        \header@ifhtml{}{
+            \renewcommand*{\l@section}{\@dottedtocline{1}{1.5em}{3.2em}}
+            \renewcommand*{\l@subsection}{\@dottedtocline{2}{4.7em}{4.1em}}
+            % room for four digit page numbers, the book runs past page 999
+            \renewcommand*{\@pnumwidth}{2.2em}
+            % chapter entries in regular weight and parts in small caps, as light as the headings they list
+            \patchcmd{\l@chapter}{\bfseries}{\normalfont}{}{}
+            \patchcmd{\l@part}{\bfseries}{\scshape}{}{}
+
+            % book's chapter line of the contents with #1 above it instead of 1em, for the shorter lists below
+            \newcommand{\header@compactchapters}[1]{%
+                \def\l@chapter##1##2{\addpenalty{-\@highpenalty}\vskip #1\@plus\p@
+                    \setlength\@tempdima{1.5em}%
+                    \begingroup\parindent\z@\rightskip\@pnumwidth\parfillskip-\@pnumwidth
+                        \leavevmode\advance\leftskip\@tempdima\hskip-\leftskip
+                        ##1\nobreak\hfil\nobreak\hb@xt@\@pnumwidth{\hss ##2\kern-\p@\kern\p@}\par
+                        \penalty\@highpenalty
+                    \endgroup}}
+
+            % the parts and chapters alone, before the full contents, read from the same toc file
+            \renewcommand{\briefcontents}[1]{%
+                \chapter*{#1}\markboth{#1}{#1}%
+                \begingroup
+                    \header@tablefigures\header@quietlinks\header@compactchapters{0.3em}%
+                    \c@tocdepth\z@\makeatletter\@input{\jobname.toc}%
+                \endgroup}
+
+            % the chapters of each part from the last run, read back from \jobname.ptc before this run opens it
+            \newcommand{\header@ptcpart}[1]{\xdef\header@ptccurrent{#1}}
+            \AtBeginDocument{%
+                \begingroup
+                    \makeatletter
+                    \def\contentsline#1#2#3#4{\ifdefined\header@ptccurrent
+                        \csgappto{header@ptc@\header@ptccurrent}{\contentsline{#1}{#2}{#3}{#4}}\fi}%
+                    \InputIfFileExists{\jobname.ptc}{}{}%
+                \endgroup
+                \if@filesw\newwrite\tf@ptc\immediate\openout\tf@ptc\jobname.ptc\relax\fi}
+            \renewcommand{\header@ptcadd}[2]{%
+                \if@mainmatter
+                    \ifstrequal{#1}{part}{\addtocontents{ptc}{\protect\header@ptcpart{\thepart}}}{}%
+                    \ifstrequal{#1}{chapter}{\header@addcontentsline{ptc}{chapter}{#2}}{}%
+                \fi}
+            \renewcommand{\header@partcontents}{%
+                \ifcsname header@ptc@\thepart\endcsname
+                    \par\vspace{2\baselineskip}%
+                    \noindent
+                    \begin{minipage}[t]{\textwidth}
+                        \header@tablefigures\header@quietlinks\header@compactchapters{0.5em}%
+                        \csname header@ptc@\thepart\endcsname\par
+                    \end{minipage}\par
+                \fi}
+        }
+    }
+
+    % .latexmkrc's -pvc loop names the chapters it typesets here, the others keep their aux files
+    \AtBeginDocument{\InputIfFileExists{\jobname.includeonly}{}{}}
+
+    % ---- descriptions --------------------------------------------------------
+
+    % notes with an id like every statement: .latexmkrc stamps one into each environment \header@quotable declares
+    \definecolor{header@gilt}{HTML}{B08D57}
+    % descriptions and asides hang behind a rule on their left that breaks across pages with them
+    \header@ifhtml{}{
+        \RequirePackage[skins, breakable]{tcolorbox}
+        \tcbset{header@rule/.style={blank, breakable, before skip=\topsep, after skip=\topsep}}
+    }
+    \newcommand{\header@quotable}[1]{\AtEndEnvironment{#1}{\header@cardclose}}
+    \header@quotable{chapterdescription}
+    \header@quotable{sectiondescription}
+    % #1 the environment, #2 its size; the optional argument of the environments is the id
+    \header@ifhtml{
+        \newcommand{\header@descriptiondeclare}[5]{\NewDocumentEnvironment{#1}{o}
+            {\begin{quotation}\IfValueT{##1}{\AutoLabelId{#1}{##1}}#2\ignorespaces}
+            {\end{quotation}}}
+    }{
+        % #3 #4 #5 the space before, the bar's width and the space after in print
+        \newcommand{\header@descriptiondeclare}[5]{\NewDocumentEnvironment{#1}{o}
+            {\par\addvspace{#3}\IfValueT{##1}{\AutoLabelId{#1}{##1}}%
+                \begin{tcolorbox}[header@rule, left=1.1em, borderline west={#4}{0pt}{header@gilt}]\noindent\ignorespaces#2}
+            {\IfValueT{##1}{\unskip\nobreak\hfill\nobreak{\normalsize\header@idtag{##1}}}\end{tcolorbox}\addvspace{#5}}}
+    }
+    \header@descriptiondeclare{chapterdescription}{\large}{\medskipamount}  {0.8pt}{\bigskipamount}
+    \header@descriptiondeclare{sectiondescription}{}       {\smallskipamount}{0.4pt}{\medskipamount}
+
+    % ---- homework and exams --------------------------------------------------
+
+    \newcounter{task}
+
+    \newcommand{\taskname}     {\header@lang{Task}{Aufgabe}}
+    \newcommand{\solutionname} {\header@lang{Solution}{Lösung}}
+    \newcommand{\pointname}    {\header@lang{point}{Punkt}}
+    \newcommand{\pointsname}   {\header@lang{points}{Punkte}}
+    \newcommand{\sheetname}    {\header@lang{Sheet}{Blatt}}
+    \newcommand{\totalname}    {\header@lang{Total}{Gesamt}}
+
+    % \hidesolutions hides a proof in a task as it hides a solution
+    \newcommand{\hw@taskproof}{\ifhw@showsolutions\else\let\proof\hw@solutionbegin\let\endproof\hw@solutionend\fi}
+    % #1 the head, #2 the points
+    \newcommand{\hw@taskbegin}[2]{%
+        \par\addvspace{\medskipamount}\hw@taskproof
+        \noindent#1\IfValueT{#2}{\hw@addpoints{#2}}\par\noindent\ignorespaces}
+    \NewDocumentEnvironment{task}{o}
+        {\hw@taskbegin{\refstepcounter{task}\textbf{\taskname{} \arabic{task}.}}{#1}}{\par\smallskip}
+    \NewDocumentEnvironment{task*}{o}{\hw@taskbegin{\textbf{\taskname{}.}}{#1}}{\par\smallskip}
+
+    % the total is only known at the end, so it is read back from the aux
+    \AtEndDocument{\immediate\write\@auxout{\gdef\string\hw@totalpoints{\hw@pointsused}}}
+    \newcommand{\totalpoints}{\ifdefined\hw@totalpoints\hw@totalpoints\else??\fi}
+
+    \newif\ifhw@showsolutions \hw@showsolutionstrue
+    \newcommand{\hw@solutionspace}{}
+    \NewDocumentCommand{\hidesolutions}{o}{%
+        \hw@showsolutionsfalse\def\hw@solutionspace{\IfValueT{#1}{\vspace*{#1}}}}
+    \newcommand{\showsolutions}{\hw@showsolutionstrue}
+    % one block, as the html site folds it behind a button; \comment skips line by line and must run after \fi, hence \expandafter
+    \newcommand{\hw@solutionbegin}{%
+        \ifhw@showsolutions
+            \par\medskip\header@ifhtml{\BlockClass{solution}}{}\noindent\textit{\solutionname.}\ \ignorespaces
+        \else
+            \par\hw@solutionspace\par\expandafter\comment
+        \fi}
+    \newcommand{\hw@solutionend}{%
+        \ifhw@showsolutions
+            \unskip\hfill\ensuremath{//}\par\header@ifhtml{\endBlockClass}{}\smallskip
+        \else
+            \expandafter\endcomment
+        \fi}
+    \newenvironment{solution}{\hw@solutionbegin}{\hw@solutionend}
+    \newenvironment{solution*}{\hw@solutionbegin}{\hw@solutionend}
+}
+
+% ---- commands ----------------------------------------------------------------
+
+% a category or an operator set as it is named, \Set as Set and \Hom as Hom; scripts/build.nu reads both tables
+\ExplSyntaxOn
+\NewDocumentCommand \header@categories { m } { \clist_map_inline:nn {#1} { \cs_new:cpn {##1} { \mathsf {##1} } } }
+\NewDocumentCommand \header@operators  { m } { \clist_map_inline:nn {#1} { \exp_args:Nc \DeclareMathOperator {##1} {##1} } }
+\ExplSyntaxOff
+
+\newcommand{\coloniff}{:\!\iff}
+\newcommand{\False}{\mathsf{F}}
+\newcommand{\from}{\leftarrow}
+\newcommand{\True}{\mathsf{T}}
+
+% \fi is TeX's, so fraktur i is \fii
+\ExplSyntaxOn
+\clist_map_inline:nn { A,B,C,D,E,F,G,H,I,J,K,L,M,N,O,P,Q,R,S,T,U,V,W,X,Y,Z }
+{
+    \cs_if_exist:cTF {#1}
+    {
+        % \H \L \O \P \S are text commands: blackboard bold in math only
+        \exp_args:Ncc \NewCommandCopy { header@text#1 } {#1}
+        \exp_args:Nc \DeclareRobustCommand {#1}
+        { \mode_if_math:TF { \mathbb{#1} } { \use:c { header@text#1 } } }
+    }
+    { \cs_new:cpn {#1} { \mathbb{#1} } }
+    \cs_new:cpn { b#1 } { \mathbf{#1} }
+    \cs_new:cpn { c#1 } { \mathcal{#1} }
+    \cs_new:cpn { f#1 } { \mathfrak{#1} }
+    \cs_new:cpn { s#1 } { \mathsf{#1} }
+}
+\clist_map_inline:nn { a,b,c,d,e,f,g,h,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z }
+{ \cs_new:cpn { f#1 } { \mathfrak{#1} } }
+\cs_new:Npn \fii { \mathfrak{i} }
+\ExplSyntaxOff
+
+\newcommand{\vphi} {\varphi}
+\newcommand{\vep}  {\varepsilon}
+\newcommand{\vth}  {\vartheta}
+
+\newcommand{\ce} {\mathrm{e}}
+\newcommand{\ci} {\mathrm{i}}
+\newcommand{\cd} {\mathrm{d}}
+\newcommand{\dx} {\cd x}
+\newcommand{\dy} {\cd y}
+\newcommand{\dz} {\cd z}
+\newcommand{\dt} {\cd t}
+\newcommand{\op} {\mathrm{op}}
+
+\newcommand{\inv}[1]  {#1^{-1}}
+% empty atoms leave no gap before punctuation; written out one by one, as the site's MathJax takes each line as its own \def
+\newcommand{\Sp}[1]   {\mathopen{}\left\langle #1 \right\rangle\mathclose{}}
+\newcommand{\Abs}[1]  {\mathopen{}\left\lvert #1 \right\rvert\mathclose{}}
+\newcommand{\Norm}[1] {\mathopen{}\left\lVert #1 \right\rVert\mathclose{}}
+\newcommand{\Res}[2]  {\mathopen{}\left. #1 \right\rvert_{#2}\mathclose{}}
+
+% not \dfrac, that one is amsmath's
+\newcommand{\del}{\partial}
+\NewDocumentCommand{\derivative}{m g}{%
+    \IfNoValueTF{#2}{\frac{\cd}{\cd #1}}{\frac{\cd #1}{\cd #2}}}
+\NewDocumentCommand{\pderivative}{m g}{%
+    \IfNoValueTF{#2}{\frac{\del}{\del #1}}{\frac{\del #1}{\del #2}}}
+
+\newcommand{\mat}[1]  {\begin{pmatrix} #1 \end{pmatrix}}
+\newcommand{\case}[1] {\begin{cases} #1 \end{cases}}
+
+\header@categories{
+    Ab, Alg, Bimod, BMod, Cat, Ch, CHaus, Cocone, Cone, DFib, Disk, Field, Fin, FinSet, FTop, Group, Grpd, Haus, Kan,
+    LMod, LRS, Mfd, Mfld, Mod, Op, PoSet, PSh, QCoh, Ring, RMod, Rng, Sch, Set, Sh, Span, Spc, Top, Vect, gMod, hKan,
+    hTop, sSet
+}
+
+\newcommand{\FEt}     {\mathsf{F\acute{E}t}}
+% \Sp is the angle bracket
+\newcommand{\Spectra} {\mathsf{Sp}}
+\newcommand{\Variety} {\mathsf{Var}}
+
+\newcommand{\Assoc}      {\mathrm{Assoc}}
+\newcommand{\CAlg}       {\mathrm{CAlg}}
+\newcommand{\Comm}       {\mathrm{Comm}}
+\newcommand{\CP}         {\C P}
+\newcommand{\HP}         {\H P}
+\newcommand{\IC}         {\mathrm{IC}}
+\newcommand{\RP}         {\R P}
+\newcommand{\Zmod}[1]    {\faktor{\Z}{#1\Z}}
+\newcommand{\et}         {\mathrm{\acute{e}t}}
+\newcommand{\sExt}       {\mathcal{E}\!xt}
+\newcommand{\sHom}       {\mathcal{H}\!om}
+\newcommand{\skel}[2]    {{#1}^{(#2)}}
+
+\header@operators{
+    Ad, Alt, Ann, Arg, Art, Ass, Aut, Bl, BR, Br, Bun, CaCl, CaDiv, Cart, Cl, Clop, CoCart, Corr, Cov, Cut, Cyl, Deck,
+    Def, Der, Diff, Div, DM, Emb, End, Ext, Fib, Fix, Fr, Frac, Fred, Frob, Fun, FV, Gal, GL, Gr, Ham, Hess, Hilb, Ho,
+    Hol, Hom, Ind, Inf, Inn, Int, Iso, Isom, Jac, KK, Lan, LFib, Li, Lie, LLP, Log, Map, Mat, Min, Mor, MSE, Mul,
+    Mult, Nat, Nil, Nul, Num, Ob, Ord, Out, PD, Perv, Pf, PGL, Pic, Pin, Proj, PSL, Quot, Ran, Reach, Rect, Reg, Rel,
+    Rep, RFib, Ric, RLP, Sel, Sha, Sing, SL, SO, Spec, Spin, Sq, St, Sub, Supp, Syl, Sym, TA, Teich, Th, Tor, Tot,
+    Tran, TS, Tw, Un, USp, Var, VCdim, WD, ad, adj, arcosh, arsinh, artanh, bcd, cat, cf, ch, cl, codim, codom, cofib,
+    coker, cone, const, cont, conv, cosk, covol, curl, cyl, depth, diag, diam, disc, dist, dom, ev, ext, fib, gr,
+    grad, id, im, ind, inj, lc, lcm, lex, lk, lm, lt, map, mdeg, mult, ncl, oc, ord, osc, pd, pr, pv, rad, ran, rec,
+    red, res, rk, rot, scal, sd, secat, sgn, sinc, sk, sm, sort, st, supp, sym, tc, td, tp, tr, trdeg, vol, wgt, wind,
+    wt, zcl
+}
+
+\DeclareMathOperator{\Imag}    {Im}
+\DeclareMathOperator{\MaxSpec} {Max}
+% \MCG is the mapping class group Mod(S) of a surface
+\DeclareMathOperator{\MCG}     {Mod}
+% \Models is the model class Mod(Gamma) of a set of sentences, \Mod the category of modules
+\DeclareMathOperator{\Models}  {Mod}
+% \N is the naturals, \Nm the norm N_{L/K}
+\DeclareMathOperator{\Nm}      {N}
+\DeclareMathOperator{\Real}    {Re}
+% \Shuf is the set Sh(p, q) of shuffles, \Sh the category of sheaves
+\DeclareMathOperator{\Shuf}    {Sh}
+% \Symp is the symplectic group Sp_{2n}(K), \Sympl the symplectomorphisms Symp(M, omega), \USp the compact one
+\DeclareMathOperator{\Symp}    {Sp}
+\DeclareMathOperator{\Sympl}   {Symp}
+\DeclareMathOperator{\TC}      {\mathsf{TC}}
+% \VectBun is the set Vect(X) of isomorphism classes of vector bundles, \Vect the category
+\DeclareMathOperator{\VectBun} {Vect}
+% \WeilRes is the Weil restriction Res_{E/F}, \Res the restriction of a map
+\DeclareMathOperator{\WeilRes} {Res}
+
+% beamer's \alt is its overlay command: in a talk it stays beamer's, and the antisymmetrizer below is not defined
+\@ifclassloaded{beamer}{\let\header@beameralt\alt\let\alt\relax}{}
+\DeclareMathOperator{\alt}     {alt}
+\@ifclassloaded{beamer}{\let\alt\header@beameralt}{}
+\DeclareMathOperator*{\argmax} {argmax}
+\DeclareMathOperator{\arity}   {ar}
+% \brinv is the invariant inv_K of a Brauer class, \inv the inverse
+\DeclareMathOperator{\brinv}   {inv}
+\DeclareMathOperator{\charac}  {char}
+\DeclareMathOperator*{\colim}  {colim}
+% \div is the division sign, \divg the divergence and the principal divisor
+\DeclareMathOperator{\divg}    {div}
+\DeclareMathOperator*{\esssup} {ess\,sup}
+\DeclareMathOperator{\flt}     {fl}
+\DeclareMathOperator{\fracpart}{frac}
+\DeclareMathOperator{\gldim}   {gl.dim}
+% \ht is the TeX box height, \hgt the height of a prime or a root
+\DeclareMathOperator{\hgt}     {ht}
+\DeclareMathOperator*{\hocolim}{hocolim}
+\DeclareMathOperator*{\holim}  {holim}
+% \initial is the initial ideal in(I), \in the element sign
+\DeclareMathOperator{\initial} {in}
+\DeclareMathOperator{\injdim}  {inj.dim}
+% \invcount is the number inv(sigma) of inversions of a permutation, \inv the inverse
+\DeclareMathOperator{\invcount}{inv}
+\DeclareMathOperator{\vars}    {var}
+
+\newcommand{\inblue}[1]   {\textcolor{blue}{#1}}
+\newcommand{\ingreen}[1]  {\textcolor{green}{#1}}
+\newcommand{\inred}[1]    {\textcolor{red}{#1}}
+\newcommand{\inyellow}[1] {\textcolor{yellow}{#1}}
+\newcommand{\citationneeded}  {\todo{\header@lang{[citation needed]}{[Quelle fehlt]}}}
+\newcommand{\exampleneeded}   {\todo{\header@lang{[example needed]}{[Beispiel fehlt]}}}
+\newcommand{\proofneeded}     {\todo{\header@lang{[proof needed]}{[Beweis fehlt]}}}
+\newcommand{\referenceneeded} {\todo{\header@lang{[reference needed]}{[Verweis fehlt]}}}
+
+% ---- auto-sized delimiters ---------------------------------------------------
+
+% | and \| followed by a space are \mid and \parallel; after https://tex.stackexchange.com/questions/289542
+\ExplSyntaxOn
+\seq_new:N \g_header_delimiter_seq
+\tl_new:N  \l_header_delimiter_tl
+
+% \left and \right make an unbreakable box, which in a paragraph leaves lines too loose or too long, so only displays size
+\bool_new:N \l_header_delimiter_display_bool
+\AtBeginDocument
+{
+    \tex_everydisplay:D \exp_after:wN
+        { \tex_the:D \tex_everydisplay:D \bool_set_true:N \l_header_delimiter_display_bool }
+}
+
+% empty atoms space f(x) like an ordinary f(x); an opener right before } or $ is the plain symbol #2, as in \mathrel{|}
+\cs_new_protected:Npn \header_delimiter_push:nN #1#2
+{
+    \peek_catcode:NTF \c_group_end_token {#2}
+    {
+        \peek_catcode:NTF \c_math_toggle_token {#2}
+        {
+            \bool_if:NTF \l_header_delimiter_display_bool
+                { \tex_mathopen:D { } \tex_left:D #1 }
+                { \tex_mathopen:D {#2} }
+            \seq_gpush:Nn \g_header_delimiter_seq {#1}
+        }
+    }
+}
+
+\cs_new_protected:Npn \header_delimiter_close:nN #1#2
+{
+    \seq_gpop:NNTF \g_header_delimiter_seq \l_header_delimiter_tl
+    {
+        \bool_if:NTF \l_header_delimiter_display_bool
+            { \tex_right:D #1 \tex_mathclose:D { } }
+            { \tex_mathclose:D {#2} }
+    }
+    {
+        \PackageError{header}{Unmatched~closing~delimiter~in~math}
+        { Every~\tl_to_str:n {#1}~needs~an~opener~in~the~same~formula,~align~cell~and~line. }
+        #2
+    }
+}
+
+\cs_new_protected:Npn \header_delimiter_bar:nNN #1#2#3
+{
+    \seq_get:NNF \g_header_delimiter_seq \l_header_delimiter_tl { \tl_clear:N \l_header_delimiter_tl }
+    \tl_if_eq:NnTF \l_header_delimiter_tl {#1}
+    { \header_delimiter_close:nN {#1} #3 }
+    { \peek_meaning:NTF \c_space_token {#2} { \header_delimiter_push:nN {#1} #3 } }
+}
+
+% \left, \right and \middle scan a delimiter without expanding it, so \{, \} and \| become their primitives there
+\cs_new_protected:Npn \header_delimiter_scan:NN #1#2
+{
+    \token_case_meaning:NnF #2 { \{ { #1 \lbrace } \} { #1 \rbrace } \| { #1 \header@vert } } { #1 #2 }
+}
+
+\DeclareRobustCommand \{ { \mode_if_math:TF { \header_delimiter_push:nN { \lbrace } \lbrace } { \textbraceleft } }
+\DeclareRobustCommand \} { \mode_if_math:TF { \header_delimiter_close:nN { \rbrace } \rbrace } { \textbraceright } }
+
+% at begin document, after every package has set its math codes
+\AtBeginDocument
+{
+    \cs_gset_eq:NN \header@vert \|
+    \cs_gset_protected:Npn \| { \header_delimiter_bar:nNN { \header@vert } \parallel \header@vert }
+    \cs_gset_protected:Npn \left   { \header_delimiter_scan:NN \tex_left:D }
+    \cs_gset_protected:Npn \right  { \header_delimiter_scan:NN \tex_right:D }
+    \cs_gset_protected:Npn \middle { \header_delimiter_scan:NN \tex_middle:D }
+    \tex_mathchardef:D \header@lparen = \tex_mathcode:D `\( \scan_stop:
+    \tex_mathchardef:D \header@rparen = \tex_mathcode:D `\) \scan_stop:
+    \tex_mathchardef:D \header@lbrack = \tex_mathcode:D `\[ \scan_stop:
+    \tex_mathchardef:D \header@rbrack = \tex_mathcode:D `\] \scan_stop:
+    \tex_mathchardef:D \header@bar    = \tex_mathcode:D `\| \scan_stop:
+    % unpaired parentheses as symbols, e.g. the string $\lparen\sigma$ in syntax
+    \cs_gset_eq:NN \lparen \header@lparen
+    \cs_gset_eq:NN \rparen \header@rparen
+    \char_gset_active_eq:NN ( \header_delimiter_open_paren:
+    \char_gset_active_eq:NN ) \header_delimiter_close_paren:
+    \char_gset_active_eq:NN [ \header_delimiter_open_bracket:
+    \char_gset_active_eq:NN ] \header_delimiter_close_bracket:
+    \char_gset_active_eq:NN | \header_delimiter_bar_single:
+    \tex_mathcode:D `\( = "8000 \scan_stop:
+    \tex_mathcode:D `\) = "8000 \scan_stop:
+    \tex_mathcode:D `\[ = "8000 \scan_stop:
+    \tex_mathcode:D `\] = "8000 \scan_stop:
+    \tex_mathcode:D `\| = "8000 \scan_stop:
+    % tikz points the active | at a plain |, which mathcode "8000 turns active again, looping forever
+    \cs_if_exist:NT \tikz@deactivatthings
+    { \tl_gput_right:Nn \tikz@deactivatthings { \char_set_active_eq:NN | \header_delimiter_bar_single: } }
+}
+\cs_new_protected:Npn \header_delimiter_open_paren:    { \header_delimiter_push:nN { ( } \header@lparen }
+\cs_new_protected:Npn \header_delimiter_close_paren:   { \header_delimiter_close:nN { ) } \header@rparen }
+\cs_new_protected:Npn \header_delimiter_open_bracket:  { \header_delimiter_push:nN { [ } \header@lbrack }
+\cs_new_protected:Npn \header_delimiter_close_bracket: { \header_delimiter_close:nN { ] } \header@rbrack }
+\cs_new_protected:Npn \header_delimiter_bar_single:    { \header_delimiter_bar:nNN { | } \mid \header@bar }
+\ExplSyntaxOff
+
+% strut from "(" so \left and \right size to the paren, not the math axis
+\AtBeginDocument{%
+    \def\resetMathstrut@{%
+        \setbox\z@\hbox{\the\textfont\symoperators\char40}%
+        \ht\Mathstrutbox@\ht\z@ \dp\Mathstrutbox@\dp\z@}%
+}
+
+\endinput

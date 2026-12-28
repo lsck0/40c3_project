@@ -10,6 +10,8 @@
 # (or `TELEGRAM_CHANNEL_ID`) in the environment. If either is unset, Telegram
 # logging is disabled and logs go to stdout only.
 
+use error.nu describe-error
+
 const DEFAULT_CONVERTER = (path self | path dirname | path join "converter.nu")
 const TELEGRAM_MAX_LEN = 4000
 
@@ -78,10 +80,18 @@ export def send-telegram [
         }
     }
 
+    # only the bare message is logged, the details can contain the url and with it the bot token
+    let post_logged = {||
+        try { do $post } catch { |err|
+            let ts = (date now | format date "%Y-%m-%dT%H:%M:%SZ")
+            print $"[($ts)] [WARN] telegram send failed: ($err.msg)"
+        }
+    }
+
     if $sync {
-        do $post
+        do $post_logged
     } else {
-        job spawn $post | ignore
+        job spawn $post_logged | ignore
     }
 }
 
@@ -256,7 +266,7 @@ export def handle-line [
                 try {
                     do $on_receive $ev.file $source_number
                 } catch { |err|
-                    log-msg error $"handler failed for ($ev.file) from ($source_number): ($err.msg)" --telegram $telegram --notify
+                    log-msg error $"handler failed for ($ev.file) from ($source_number): (describe-error $err)" --telegram $telegram --notify
                 }
             } else {
                 log-msg warn $"skipping fax tag=($ev.tag) from=($source_number): result='($ev.result)' pages=($ev.pages)" --telegram $telegram --notify
@@ -361,6 +371,9 @@ export def convert-and-send [
         }
 
         let size = (ls $target_tiff | first | get size)
+        if ($res.stderr | str trim | is-not-empty) {
+            log-msg warn $"converter output for ($file_path): ($res.stderr | str trim)" --telegram $telegram --notify
+        }
         log-msg info $"converted ($file_path) -> ($target_tiff) [size=($size), elapsed=($elapsed)]" --telegram $telegram --notify
 
         if ($send_fn != null) {
@@ -370,10 +383,17 @@ export def convert-and-send [
         }
     }
 
+    # a background job has no caller, so its errors are logged here or lost
+    let run_logged = {||
+        try { do $run } catch { |err|
+            log-msg error $"reply failed for ($file_path) [from=($source_number)]: (describe-error $err)" --telegram $telegram --notify
+        }
+    }
+
     if $async {
-        job spawn $run | ignore
+        job spawn $run_logged | ignore
     } else {
-        do $run
+        do $run_logged
     }
 }
 
@@ -385,9 +405,29 @@ export def process-stream [
 ]: any -> record {
     lines | reduce --fold {} { |line, state|
         if ($log_file != null) {
-            $"($line)\n" | save --append $log_file
+            try { $"($line)\n" | save --append $log_file } catch { |err|
+                log-msg warn $"cannot write ($log_file): (describe-error $err)"
+            }
         }
-        handle-line $line $state $on_receive --telegram $telegram
+        try {
+            handle-line $line $state $on_receive --telegram $telegram
+        } catch { |err|
+            log-msg error $"cannot handle log line '($line)': (describe-error $err)" --telegram $telegram --notify
+            $state
+        }
+    }
+}
+
+# Fail at startup instead of at the first fax when a path is wrong.
+def check-paths [converter_path: string, workdir_path: string, telegram: record]: nothing -> nothing {
+    let problems = [
+        (if not ($converter_path | path exists) { $"converter not found: ($converter_path)" })
+        (if not ($workdir_path | path exists) { $"workdir not found: ($workdir_path)" })
+    ] | compact
+    if ($problems | is-not-empty) {
+        let msg = ($problems | str join ", ")
+        log-msg error $msg --telegram $telegram --notify --sync-telegram
+        error make --unspanned { msg: $msg }
     }
 }
 
@@ -410,16 +450,23 @@ export def run-daemon [
 
     let tg_status = if $tg.enabled { $"enabled [chat_id=($tg.chat_id)]" } else { "disabled" }
     log-msg info $"starting daemon in ($workdir_path) [converter=($converter_path), outbox=($outbox_path), telegram=($tg_status)]" --telegram $tg --notify
+    check-paths $converter_path $workdir_path $tg
 
     let on_receive = { |file_path, source_number|
         convert-and-send $converter_path $file_path $source_number --outbox $outbox_path --workdir $workdir_path --no-direnv=$no_direnv --async=$run_async --telegram $tg
     }
 
-    if $no_direnv {
-        cd $workdir_path
-        ^faxmodem daemon o+e>| process-stream $on_receive --log-file $log_file --telegram $tg | ignore
-    } else {
-        ^direnv exec $workdir_path faxmodem daemon o+e>| process-stream $on_receive --log-file $log_file --telegram $tg | ignore
+    try {
+        if $no_direnv {
+            cd $workdir_path
+            ^faxmodem daemon o+e>| process-stream $on_receive --log-file $log_file --telegram $tg | ignore
+        } else {
+            ^direnv exec $workdir_path faxmodem daemon o+e>| process-stream $on_receive --log-file $log_file --telegram $tg | ignore
+        }
+    } catch { |err|
+        let msg = $"faxmodem daemon failed: (describe-error $err)"
+        log-msg error $msg --telegram $tg --notify --sync-telegram
+        error make --unspanned { msg: $msg }
     }
 
     log-msg error "faxmodem daemon process exited" --telegram $tg --notify --sync-telegram
@@ -453,6 +500,7 @@ def "main watch" [
     let workdir_path = ($workdir | path expand)
     let outbox_path = if ($outbox != null) { $outbox | path expand } else { $workdir_path | path join "outbox" }
     let tg = (telegram-config --no-telegram=$no_telegram)
+    check-paths $converter_path $workdir_path $tg
 
     let on_receive = { |file_path, source_number|
         convert-and-send $converter_path $file_path $source_number --outbox $outbox_path --workdir $workdir_path --no-direnv=$no_direnv --async=$async --telegram $tg

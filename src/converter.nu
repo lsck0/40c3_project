@@ -1,7 +1,10 @@
+use error.nu describe-error
+
 let MARKER = ">>>MARKER<<<"
 let RESOLUTION_DPI = "204x196"
 let PAGE_WIDTH_PX = 1728 # the standard fax width, A4 at 204 dpi is only 1687
 let STEP_TIMEOUT_S = 30
+let TIMEOUT_EXIT_CODES = [124 137]
 let FILE_SIZE_BYTES_MAX = 64_000_000
 let MEMORY_SIZE_BYTES_MAX = 1_000_000_000
 let TASK_COUNT_MAX = 128
@@ -89,7 +92,17 @@ def sandbox-run [work_folder: string, log_path: string, command: list<string>]: 
     --size $"($FILE_SIZE_BYTES_MAX)" --tmpfs /tmp
     --bind $work_folder /tmp/work --chdir /tmp/work
   ];
-  ^systemd-run ...$limits bwrap ...$isolation -- ...$command o+e> $log_path;
+  # a daemon started outside a login session lacks the variable that systemd-run --user needs
+  let runtime_folder = $env.XDG_RUNTIME_DIR? | default $"/run/user/(id -u)";
+  try {
+    with-env { XDG_RUNTIME_DIR: $runtime_folder } {
+      ^systemd-run ...$limits bwrap ...$isolation -- ...$command o+e> $log_path;
+    }
+  } catch {|err|
+    let reason = if $err.exit_code? in $TIMEOUT_EXIT_CODES { $"timed out after ($STEP_TIMEOUT_S)s or was killed" } else { describe-error $err };
+    let log = try { open --raw $log_path | decode utf-8 | lines | last ($ERROR_LINE_COUNT_MAX - 1) } catch { ["no log was written"] };
+    error make --unspanned { msg: ([$"($command | first) failed: ($reason)" ...$log] | str join "\n") };
+  }
 }
 
 def assert-regular-file [path: string]: nothing -> nothing {
@@ -105,6 +118,7 @@ def tex-to-tiff [work_folder: string, log_path: string]: nothing -> string {
   sandbox-run $work_folder $log_path [
     lualatex --no-shell-escape --no-socket --interaction=nonstopmode page.tex
   ];
+  assert-regular-file ($work_folder ++ "/page.pdf");
   sandbox-run $work_folder ($log_path ++ ".magick") [
     magick -density $RESOLUTION_DPI -units PixelsPerInch page.pdf -background white -alpha remove
     -gravity center -extent $"($PAGE_WIDTH_PX)x" -threshold "50%"
@@ -124,7 +138,8 @@ def fax-convert [folder: string, input: string, output: string]: nothing -> noth
   let log_path = $folder ++ "/snippet.log";
   mkdir $ocr_folder $snippet_folder $error_folder;
 
-  cp $input ($ocr_folder ++ "/input.tiff");
+  # `cp` only prints its write errors and still succeeds, `save` raises them
+  open --raw $input | save --raw ($ocr_folder ++ "/input.tiff");
   sandbox-run $ocr_folder ($folder ++ "/ocr.log") [tesseract input.tiff snippet];
   assert-regular-file $txt_path;
 
@@ -133,31 +148,40 @@ def fax-convert [folder: string, input: string, output: string]: nothing -> noth
 
   let tiff_path = try {
     tex-to-tiff $snippet_folder $log_path
-  } catch {
-    open --raw $log_path
-    | decode utf-8
+  } catch {|err|
+    let snippet_error = describe-error $err;
+    print --stderr $"snippet failed, replying with the error page: ($snippet_error)";
+    $snippet_error
     | lines
-    | last $ERROR_LINE_COUNT_MAX
     | each { str replace --all --regex '[[:cntrl:]]' ' ' | str substring --grapheme-clusters 0..<$ERROR_LINE_LENGTH_MAX }
     | str join "\n"
     | save ($error_folder ++ "/error.txt");
     $WRAPPER_ERROR | save ($error_folder ++ "/page.tex");
-    tex-to-tiff $error_folder ($folder ++ "/error.log")
+    try {
+      tex-to-tiff $error_folder ($folder ++ "/error.log")
+    } catch {|page_err|
+      error make --unspanned { msg: $"the error page failed: (describe-error $page_err)\nit was for: ($snippet_error)" };
+    }
   };
 
-  cp $tiff_path $output;
+  open --raw $tiff_path | save --raw --force $output;
 }
 
 def main [
   input: string
   output: string
 ]: nothing -> nothing {
-  let folder = mktemp --directory;
-  try {
+  let folder = try { mktemp --directory } catch {|err|
+    error make --unspanned { msg: $"cannot create a work folder: (describe-error $err)" };
+  };
+  let failure = try {
     fax-convert $folder $input $output;
-  } catch {|err|
-    rm --recursive --force $folder;
-    error make --unspanned { msg: $"fax conversion failed: ($err.msg)" };
+    null
+  } catch {|err| describe-error $err };
+  try { rm --recursive --force $folder } catch {|err|
+    print --stderr $"cannot remove ($folder): (describe-error $err)";
   }
-  rm --recursive --force $folder;
+  if $failure != null {
+    error make --unspanned { msg: $"fax conversion failed: ($failure)" };
+  }
 }

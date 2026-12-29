@@ -8,6 +8,7 @@
 #   replay <tiff>       Synthesize a faxmodem JSON log for <tiff> and replay through `faxmodem.nu`
 #   convert <tiff>      Run full `src/converter.nu` (requires pdflatex + prlimit on Linux)
 
+use ../src/error.nu describe-error
 use ../src/faxmodem.nu
 use benchmark_ocr.nu [char-accuracy run-ocr-pipeline]
 use fax_noise.nu simulate-fax-noise
@@ -42,7 +43,7 @@ def "main ocr" [
         rm --recursive --force $tmp
     } catch { |err|
         rm --recursive --force $tmp
-        error make --unspanned { msg: $err.msg }
+        error make --unspanned { msg: (describe-error $err) }
     }
 }
 
@@ -63,7 +64,7 @@ def "main upside-down" [input: path = "test/inputA.tiff"] {
         rm --recursive --force $tmp
     } catch { |err|
         rm --recursive --force $tmp
-        error make --unspanned { msg: $err.msg }
+        error make --unspanned { msg: (describe-error $err) }
     }
 }
 
@@ -111,7 +112,7 @@ def "main replay" [
         rm --recursive --force $tmp
     } catch { |err|
         rm --recursive --force $tmp
-        error make --unspanned { msg: $err.msg }
+        error make --unspanned { msg: (describe-error $err) }
     }
 }
 

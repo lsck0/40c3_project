@@ -46,6 +46,17 @@ def build-streak-draws [
     $args
 }
 
+# Detect ImageMagick 7 (`magick`) vs ImageMagick 6 (`convert`/`identify`).
+def imagemagick-cmds []: nothing -> record<identify: list<string>, convert: list<string>> {
+    if (which magick | is-not-empty) {
+        { identify: [magick identify], convert: [magick] }
+    } else if (which convert | is-not-empty) and (which identify | is-not-empty) {
+        { identify: [identify], convert: [convert] }
+    } else {
+        error make --unspanned { msg: "ImageMagick not found: install `imagemagick` (provides `magick` or `convert`/`identify`)" }
+    }
+}
+
 # Apply simulated fax line noise to `input` and write a bilevel TIFF to `output`.
 export def simulate-fax-noise [
     input: path
@@ -57,7 +68,15 @@ export def simulate-fax-noise [
     --seed: int = 42         # Deterministic PRNG seed for noise and scanline dropouts
 ]: nothing -> nothing {
     let clamped = if $level < 0.0 { 0.0 } else if $level > 1.0 { 1.0 } else { $level }
-    let dims = (^magick identify -format "%w %h" $"($input)[0]" | str trim | split row " ")
+    let im = (imagemagick-cmds)
+
+    let id_bin = ($im.identify | first)
+    let id_args = (($im.identify | skip 1) | append ["-format", "%w %h", $"($input)[0]"])
+    let id_res = (^$id_bin ...$id_args | complete)
+    if $id_res.exit_code != 0 {
+        error make --unspanned { msg: $"($id_bin) failed [exit=($id_res.exit_code)]: ($id_res.stderr | str trim)" }
+    }
+    let dims = ($id_res.stdout | str trim | split row " ")
     let width = ($dims.0 | into int)
     let height = ($dims.1 | into int)
 
@@ -106,9 +125,11 @@ export def simulate-fax-noise [
 
     $args = ($args | append ["-threshold", "50%", "-type", "Bilevel", "-depth", "1", "-compress", "None", $output])
 
-    let res = (^magick ...$args | complete)
+    let conv_bin = ($im.convert | first)
+    let conv_args = (($im.convert | skip 1) | append $args)
+    let res = (^$conv_bin ...$conv_args | complete)
     if $res.exit_code != 0 {
-        error make --unspanned { msg: $"magick failed [exit=($res.exit_code)]: ($res.stderr | str trim)" }
+        error make --unspanned { msg: $"($conv_bin) failed [exit=($res.exit_code)]: ($res.stderr | str trim)" }
     }
 }
 

@@ -7,6 +7,7 @@
 # across clean, noisy, low-res, and upside-down variants of an input fax TIFF
 # and measures character accuracy against a ground-truth string (or the clean OCR).
 
+use ../src/error.nu describe-error
 use ../src/latex.nu [repair-latex sanitize-latex]
 use ../src/ocr.nu normalize-page-orientation
 use ../src/tiff.nu fax-resolution
@@ -71,7 +72,7 @@ export def run-ocr-pipeline [input_tiff: path]: nothing -> record<ocr: string, r
         { ocr: $ocr_text, repaired: $repaired.text, rotated_pages: $rotated_count }
     } catch { |err|
         rm --recursive --force $tmp
-        error make --unspanned { msg: $err.msg }
+        error make --unspanned { msg: (describe-error $err) }
     }
 }
 

@@ -5,6 +5,7 @@
 
 use std/assert
 use ../src/archive.nu archive-failed-fax
+use ../src/error.nu describe-error
 use ../src/ocr.nu [tsv-confidence normalize-page-orientation]
 use fax_noise.nu simulate-fax-noise
 use benchmark_ocr.nu [char-accuracy run-ocr-pipeline]
@@ -46,7 +47,7 @@ def test-upside-down-recovery [] {
         rm --recursive --force $tmp
     } catch { |err|
         rm --recursive --force $tmp
-        error make --unspanned { msg: $err.msg }
+        error make --unspanned { msg: (describe-error $err) }
     }
 }
 
@@ -63,7 +64,7 @@ def test-low-res-recovery [] {
         rm --recursive --force $tmp
     } catch { |err|
         rm --recursive --force $tmp
-        error make --unspanned { msg: $err.msg }
+        error make --unspanned { msg: (describe-error $err) }
     }
 }
 
@@ -88,7 +89,7 @@ def test-noise-accuracy-decay [] {
         rm --recursive --force $tmp
     } catch { |err|
         rm --recursive --force $tmp
-        error make --unspanned { msg: $err.msg }
+        error make --unspanned { msg: (describe-error $err) }
     }
 }
 
@@ -108,6 +109,6 @@ def test-archive-failed-fax [] {
         rm --recursive --force $tmp
     } catch { |err|
         rm --recursive --force $tmp
-        error make --unspanned { msg: $err.msg }
+        error make --unspanned { msg: (describe-error $err) }
     }
 }

@@ -18,7 +18,11 @@ use tiff.nu fax-resolution
 
 const DEFAULT_CONVERTER = (path self | path dirname | path join "converter.nu")
 const TELEGRAM_MAX_LEN = 4000
-const TELEGRAM_ATTEMPT_COUNT_MAX = 5
+const TELEGRAM_CAPTION_MAX_LEN = 1000
+const TELEGRAM_ATTEMPT_COUNT_MAX = 6
+const TELEGRAM_MIN_INTERVAL = 3200ms # stay under Telegram's 20 msg/min group limit
+const TELEGRAM_TEXT_TIMEOUT = 15sec
+const TELEGRAM_UPLOAD_TIMEOUT = 45sec
 const TELEGRAM_API = "https://api.telegram.org"
 const FAX_INTERVAL_MIN = 1min # one fax per number, faster ones are dropped
 const PREVIEW_DPI = 100
@@ -45,7 +49,7 @@ export def telegram-config [--no-telegram]: nothing -> record {
     }
 }
 
-# Run a request and wait when Telegram asks for it: a group accepts 20 messages per minute.
+# Run a request with pacing/retry on 429 rate limits, 5xx, and transient network errors.
 # Throws without the url, which contains the bot token.
 def telegram-post [request: closure, method: string]: nothing -> nothing {
     for attempt in 1..$TELEGRAM_ATTEMPT_COUNT_MAX {
@@ -56,14 +60,97 @@ def telegram-post [request: closure, method: string]: nothing -> nothing {
         if $status == 200 {
             return
         }
-        if $status == null {
-            error make --unspanned { msg: $"($method) failed: ($resp | get -o error | default 'network error')" }
-        }
-        if $status != 429 or $attempt == $TELEGRAM_ATTEMPT_COUNT_MAX {
+        if $attempt == $TELEGRAM_ATTEMPT_COUNT_MAX {
+            if $status == null {
+                error make --unspanned { msg: $"($method) failed: ($resp | get -o error | default 'network error')" }
+            }
             error make --unspanned { msg: $"($method) failed [http=($status)]: ($resp | get -o body.description)" }
         }
-        sleep ($"($resp | get -o body.parameters.retry_after | default 5)sec" | into duration)
+        if $status == 429 {
+            let retry_after = ($resp | get -o body.parameters.retry_after | default 5 | into int)
+            sleep ($"($retry_after + 1)sec" | into duration)
+        } else if $status == null or $status >= 500 {
+            let backoff = ([$attempt 5] | math min) * 2
+            sleep ($"($backoff)sec" | into duration)
+        } else {
+            error make --unspanned { msg: $"($method) failed [http=($status)]: ($resp | get -o body.description)" }
+        }
     }
+}
+
+# Send one text message (split into 4000-char chunks) synchronously.
+def telegram-send-text-now [tg: record, text: string]: nothing -> nothing {
+    let chunks = ($text | split chars | chunks $TELEGRAM_MAX_LEN | each { str join })
+    let url = $"($TELEGRAM_API)/bot($tg.token)/sendMessage"
+    for chunk in $chunks {
+        let payload = { chat_id: $tg.chat_id, text: $chunk, disable_web_page_preview: true }
+        telegram-post {
+            http post --content-type application/json --max-time $TELEGRAM_TEXT_TIMEOUT --allow-errors --full $url $payload
+        } "sendMessage"
+    }
+}
+
+# Upload one file to Telegram synchronously. Throws on failure.
+def telegram-upload [tg: record, method: string, field: string, path: string, caption: string]: nothing -> nothing {
+    let safe_caption = if ($caption | str length) > $TELEGRAM_CAPTION_MAX_LEN {
+        $"($caption | str substring 0..<$TELEGRAM_CAPTION_MAX_LEN)..."
+    } else {
+        $caption
+    }
+    let payload = { chat_id: $tg.chat_id, caption: $safe_caption } | insert $field (open --raw $path | into binary)
+    telegram-post {
+        (
+            http post
+                --content-type multipart/form-data
+                --max-time $TELEGRAM_UPLOAD_TIMEOUT
+                --allow-errors
+                --full
+                $"($TELEGRAM_API)/bot($tg.token)/($method)"
+                $payload
+        )
+    } $method
+}
+
+# Start a single serialized, rate-paced background worker for all Telegram API calls.
+# Avoids concurrent bursts hitting Telegram's 20 msg/min group limit.
+export def start-telegram-worker [tg: record]: nothing -> record {
+    if not ($tg.enabled? | default false) {
+        return $tg
+    }
+
+    let worker = (job spawn {
+        mut last_sent = ((date now) - $TELEGRAM_MIN_INTERVAL)
+        loop {
+            let item = (job recv)
+            if $item.kind == "stop" {
+                break
+            }
+            let elapsed = ((date now) - $last_sent)
+            if $elapsed < $TELEGRAM_MIN_INTERVAL {
+                sleep ($TELEGRAM_MIN_INTERVAL - $elapsed)
+            }
+            try {
+                match $item.kind {
+                    "text" => {
+                        telegram-send-text-now $tg $item.text
+                    }
+                    "upload" => {
+                        telegram-upload $tg $item.method $item.field $item.path $item.caption
+                    }
+                }
+            } catch { |err|
+                # Never re-enqueue to Telegram on a Telegram failure (prevents 429 feedback loops).
+                let ts = (date now | format date "%Y-%m-%dT%H:%M:%SZ")
+                print $"[($ts)] [WARN] telegram ($item.kind) failed: ($err.msg)"
+            }
+            $last_sent = (date now)
+            if ($item.cleanup_dir? != null) {
+                try { rm --recursive --force $item.cleanup_dir } catch { }
+            }
+        }
+    })
+
+    $tg | upsert worker $worker
 }
 
 # Send a plain-text message to Telegram via Bot API `sendMessage`.
@@ -77,21 +164,17 @@ export def send-telegram [
         return
     }
 
-    let chunks = ($text | split chars | chunks $TELEGRAM_MAX_LEN | each { str join })
-
-    let url = $"($TELEGRAM_API)/bot($tg.token)/sendMessage"
-    let post = {||
+    if (not $sync) and ($tg.worker? != null) {
+        let chunks = ($text | split chars | chunks $TELEGRAM_MAX_LEN | each { str join })
         for chunk in $chunks {
-            let payload = { chat_id: $tg.chat_id, text: $chunk, disable_web_page_preview: true }
-            telegram-post {
-                http post --content-type application/json --max-time 5sec --allow-errors --full $url $payload
-            } "sendMessage"
+            { kind: "text", text: $chunk } | job send $tg.worker
         }
+        return
     }
 
     # only the bare message is logged, the details can contain the url and with it the bot token
     let post_logged = {||
-        try { do $post } catch { |err|
+        try { telegram-send-text-now $tg $text } catch { |err|
             let ts = (date now | format date "%Y-%m-%dT%H:%M:%SZ")
             print $"[($ts)] [WARN] telegram send failed: ($err.msg)"
         }
@@ -102,22 +185,6 @@ export def send-telegram [
     } else {
         job spawn $post_logged | ignore
     }
-}
-
-# Upload one file to Telegram. Throws on failure.
-def telegram-upload [tg: record, method: string, field: string, path: string, caption: string]: nothing -> nothing {
-    let payload = { chat_id: $tg.chat_id, caption: $caption } | insert $field (open --raw $path | into binary)
-    telegram-post {
-        (
-            http post
-                --content-type multipart/form-data
-                --max-time 30sec
-                --allow-errors
-                --full
-                $"($TELEGRAM_API)/bot($tg.token)/($method)"
-                $payload
-        )
-    } $method
 }
 
 # Render the pages of a TIFF as PNGs, because Telegram shows no preview for a TIFF.
@@ -165,19 +232,39 @@ export def send-telegram-tiff [
         }
 
         let send = {||
-            try {
-                let pages = (tiff-to-pngs $copy $folder)
-                for page in ($pages | enumerate) {
-                    telegram-upload $tg sendPhoto photo $page.item $"($caption) [page ($page.index + 1)/($pages | length)]"
-                }
+            let pages = try {
+                tiff-to-pngs $copy $folder
             } catch { |err|
-                log-msg warn $"no preview for ($tiff_path), sending the file: (describe-error $err)" --telegram $tg --notify --sync-telegram
-                try { telegram-upload $tg sendDocument document $copy $caption } catch { |err|
-                    log-msg warn $"telegram upload failed for ($tiff_path): (describe-error $err)" --telegram $tg --notify --sync-telegram
-                }
+                log-msg warn $"no preview for ($tiff_path), sending raw file: (describe-error $err)" --telegram $tg
+                null
             }
-            try { rm --recursive --force $folder } catch { |err|
-                log-msg warn $"cannot remove ($folder): (describe-error $err)"
+
+            if ($pages != null) {
+                let total = ($pages | length)
+                for page in ($pages | enumerate) {
+                    let is_last = (($page.index + 1) == $total)
+                    let cap = $"($caption) [page ($page.index + 1)/($total)]"
+                    if (not $sync) and ($tg.worker? != null) {
+                        let cleanup = if $is_last { $folder } else { null }
+                        { kind: "upload", method: "sendPhoto", field: "photo", path: $page.item, caption: $cap, cleanup_dir: $cleanup } | job send $tg.worker
+                    } else {
+                        try { telegram-upload $tg sendPhoto photo $page.item $cap } catch { |err|
+                            log-msg warn $"telegram photo upload failed for ($tiff_path): ($err.msg)" --telegram $tg
+                        }
+                        if $is_last {
+                            try { rm --recursive --force $folder } catch { }
+                        }
+                    }
+                }
+            } else {
+                if (not $sync) and ($tg.worker? != null) {
+                    { kind: "upload", method: "sendDocument", field: "document", path: $copy, caption: $caption, cleanup_dir: $folder } | job send $tg.worker
+                } else {
+                    try { telegram-upload $tg sendDocument document $copy $caption } catch { |err|
+                        log-msg warn $"telegram document upload failed for ($tiff_path): ($err.msg)" --telegram $tg
+                    }
+                    try { rm --recursive --force $folder } catch { }
+                }
             }
         }
 
@@ -479,13 +566,16 @@ export def convert-and-send [
 
         # the converter ends each note with a form feed, a crash message comes last without one
         let notes = ($res.stderr | split row (char --integer 12) | each { str trim })
-        # one job sends them in order, and the reply fax does not wait for telegram
-        let report = {||
-            for note in ($notes | drop 1 | where { is-not-empty }) {
-                log-msg info $"[from=($source_number)] ($note)" --telegram $telegram --notify --sync-telegram
+        let body_notes = ($notes | drop 1 | where { is-not-empty })
+        if ($body_notes | is-not-empty) {
+            for note in $body_notes {
+                log-msg info $"[from=($source_number)] ($note)" --telegram $telegram
             }
+            # Batch all converter notes into one Telegram message to avoid group rate limits.
+            let sep = "\n---\n"
+            let combined = $"[from=($source_number)]\n($body_notes | str join $sep)"
+            send-telegram $telegram $combined --sync=(not $async)
         }
-        if $async { job spawn $report | ignore } else { do $report }
 
         if $res.exit_code != 0 {
             let details = ([($notes | last), $res.stdout] | each { str trim } | where { is-not-empty } | str join "\n")
@@ -591,7 +681,7 @@ export def run-daemon [
     let outbox_path = if ($outbox != null) { $outbox | path expand } else { $workdir_path | path join "outbox" }
     let failed_path = if ($failed_dir != null) { $failed_dir | path expand } else { $workdir_path | path join "failed-latex" }
     let run_async = (not $sync)
-    let tg = (telegram-config --no-telegram=$no_telegram)
+    let tg = (telegram-config --no-telegram=$no_telegram | start-telegram-worker $in)
 
     let tg_status = if $tg.enabled { $"enabled [chat_id=($tg.chat_id)]" } else { "disabled" }
     log-msg info $"starting daemon in ($workdir_path) [converter=($converter_path), outbox=($outbox_path), failed=($failed_path), telegram=($tg_status)]" --telegram $tg --notify
@@ -648,7 +738,7 @@ def "main watch" [
     let workdir_path = ($workdir | path expand)
     let outbox_path = if ($outbox != null) { $outbox | path expand } else { $workdir_path | path join "outbox" }
     let failed_path = if ($failed_dir != null) { $failed_dir | path expand } else { $workdir_path | path join "failed-latex" }
-    let tg = (telegram-config --no-telegram=$no_telegram)
+    let tg = (telegram-config --no-telegram=$no_telegram | start-telegram-worker $in)
     check-paths $converter_path $workdir_path $tg
 
     let on_receive = { |file_path, source_number|

@@ -105,7 +105,9 @@ def tex-to-tiff [work_folder: string, log_path: string]: nothing -> string {
   limited-run $work_folder $log_path [
     pdflatex --no-shell-escape --interaction=nonstopmode page.tex
   ];
-  assert-regular-file ($work_folder ++ "/page.pdf");
+  if ($work_folder ++ "/page.pdf" | path type) != "file" {
+    error make --unspanned { msg: "the snippet has no content: LaTeX made no page" };
+  }
   limited-run $work_folder ($log_path ++ ".gs") [
     gs -q -dSAFER -dBATCH -dNOPAUSE -sDEVICE=tiffg4 -sCompression=none $"-r($RESOLUTION_DPI)"
     -dFIXEDMEDIA $"-g($PAGE_SIZE_PX)" -sOutputFile=page.tiff
@@ -116,7 +118,7 @@ def tex-to-tiff [work_folder: string, log_path: string]: nothing -> string {
   return $tiff_path;
 }
 
-# copy tif -> ocr tif -> compile tex -> convert pdf to tif
+# ocr the fax -> repair and filter the latex -> compile it -> convert the pdf to a fax tiff
 def fax-convert [folder: string, input: string, output: string]: nothing -> nothing {
   let ocr_folder = $folder ++ "/ocr";
   let snippet_folder = $folder ++ "/snippet";

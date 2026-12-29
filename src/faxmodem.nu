@@ -8,8 +8,10 @@
 #
 # Optional Telegram logging: set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
 # (or `TELEGRAM_CHANNEL_ID`) in the environment. If either is unset, Telegram
-# logging is disabled and logs go to stdout only. Received faxes and replies are
-# logged to Telegram as images.
+# logging is disabled and logs go to stdout only. Telegram gets every step: the
+# received fax and the reply as images, the OCR text, the repaired LaTeX, errors.
+#
+# Each number gets one reply per minute, see `FAX_INTERVAL_MIN`.
 
 use error.nu describe-error
 use tiff.nu fax-resolution
@@ -446,6 +448,12 @@ export def convert-and-send [
         return
     }
 
+    # the caller chooses this text, and a leading dash would make it an option of faxmodem
+    if $source_number !~ '^[A-Za-z0-9+]' {
+        log-msg warn $"skipping ($file_path): invalid source number '($source_number)'" --telegram $telegram --notify
+        return
+    }
+
     let safe_name = (sanitize-number $source_number)
     let outbox_dir = ($outbox | path expand)
     let target_tiff = ($outbox_dir | path join $"($safe_name).tif")
@@ -603,6 +611,7 @@ def main [
 }
 
 # Read faxmodem JSON logs from stdin (useful for testing or tailing a log file).
+# Needs `nu --stdin faxmodem.nu watch`, nu does not pass stdin to a script otherwise.
 def "main watch" [
     --workdir: path = "/home/fax"           # Directory containing .envrc / faxmodem config
     --outbox: path                          # Directory for converted reply TIFFs (default: <workdir>/outbox)

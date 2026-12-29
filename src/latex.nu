@@ -139,8 +139,8 @@ def repair-environments []: string -> string {
 
 # Math lines get the math repairs and lose blank lines, which are an error in display math.
 def repair-lines []: string -> string {
-  let math_begin = '\\begin\{(' ++ ($MATH_ENVIRONMENTS | str join '|') ++ ')\*?\}|\\\[';
-  let math_end = '\\end\{(' ++ ($MATH_ENVIRONMENTS | str join '|') ++ ')\*?\}|\\\]';
+  let math_begin = '\\begin\{(' ++ ($MATH_ENVIRONMENTS | str join '|') ++ ')\*?\}|(?<!\\)\\\[';
+  let math_end = '\\end\{(' ++ ($MATH_ENVIRONMENTS | str join '|') ++ ')\*?\}|(?<!\\)\\\]';
   let result = $in | lines | reduce --fold { lines: [], depth: 0 } {|raw, state|
     let line = if $state.depth > 0 { $raw | str replace --regex '\\[1lI|]\]\s*$' '\]' } else { $raw };
     let begins = $line | parse --regex $"\(?<tag>($math_begin))" | length;
@@ -159,7 +159,7 @@ def repair-characters []: string -> string {
   | str replace --all '§' '$'
   | str replace --all '¢' 'c'
   | str replace --all --regex '(?m)^(\s*)[N|]\[' '${1}\['
-  | str replace --all --regex '\\([A-Za-z]?)1([A-Za-z]{2,})' '\${1}${2}'
+  | str replace --all --regex '(?<!\\)\\([A-Za-z]?)1([A-Za-z]{2,})' '\${1}${2}'
   | lines
   | each {
     str replace --regex '^(\s*\\(?:begin|end)\{[^{}]*\})[})]\s*$' '${1}'
@@ -178,7 +178,7 @@ def split-tokens []: string -> list<string> {
 def repair-commands []: string -> string {
   let text = $in;
   let known = commands;
-  let defined = $text | parse --regex '\\(?:(?:re|provide)?newcommand|providecommand|renewcommand|def|let)\*?\s*\{?\s*\\(?<name>[A-Za-z]+)' | get name;
+  let defined = $text | parse --regex '\\(?:newcommand|renewcommand|providecommand|def|let)\*?\s*\{?\s*\\(?<name>[A-Za-z]+)' | get name;
   return ($text | split-tokens | each {|token|
     let name = $token | str substring 1..;
     let is_unknown = ($token =~ '^\\[A-Za-z]{3,}$') and $name not-in $known and $name not-in $defined;
@@ -202,7 +202,7 @@ export def repair-latex []: string -> string {
 # Remove everything that is not known to be harmless. Runs last: nothing may change its result.
 export def sanitize-latex []: string -> record<text: string, removed: list<string>> {
   # ^^5c is another way to write a backslash
-  let source = $in | str replace --all --regex '\^(?=\s*\^)' '^ ' ;
+  let source = $in | str replace --all --regex '\^(?=\s*\^)' '^ ';
   let stripped_pattern = '\\(?:' ++ $STRIPPED ++ ')(?![A-Za-z])\*?(?:\s*\[[^\]]*\])?(?:\s*\{[^{}]*\})*';
   let document_pattern = '\\(?:begin|end)\s*\{document\}';
   let stripped = $source | parse --regex $"\(?<command>($stripped_pattern))" | get command;

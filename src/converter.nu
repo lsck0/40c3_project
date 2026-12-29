@@ -1,5 +1,7 @@
+use archive.nu archive-failed-fax
 use error.nu describe-error
 use latex.nu [repair-latex sanitize-latex]
+use ocr.nu normalize-page-orientation
 use tiff.nu fax-resolution
 
 let MARKER = ">>>MARKER<<<"
@@ -119,7 +121,7 @@ def tex-to-tiff [work_folder: string, log_path: string]: nothing -> string {
 }
 
 # ocr the fax -> repair and filter the latex -> compile it -> convert the pdf to a fax tiff
-def fax-convert [folder: string, input: string, output: string]: nothing -> nothing {
+def fax-convert [folder: string, input: string, output: string, failed_dir: string]: nothing -> nothing {
   let ocr_folder = $folder ++ "/ocr";
   let snippet_folder = $folder ++ "/snippet";
   let error_folder = $folder ++ "/error";
@@ -132,11 +134,23 @@ def fax-convert [folder: string, input: string, output: string]: nothing -> noth
   # Low resolution faxes have pixels twice as high as wide, which ruins the OCR. Only tesseract reads
   # TIFF here, so it wraps the fax in a PDF that ghostscript renders again with square pixels.
   limited-run $ocr_folder ($folder ++ "/ocr-pdf.log") [tesseract input.tiff fax pdf];
+  let pdf_path = $ocr_folder ++ "/fax.pdf";
+  let res_flag = fax-resolution $pdf_path $OCR_DPI;
   limited-run $ocr_folder ($folder ++ "/ocr-gs.log") [
     gs -q -dSAFER -dBATCH -dNOPAUSE -sDEVICE=pnggray -dDOINTERPOLATE
-    (fax-resolution ($ocr_folder ++ "/fax.pdf") $OCR_DPI) -sOutputFile=page-%04d.png fax.pdf
+    $res_flag -sOutputFile=page-%04d.png fax.pdf
   ];
-  glob ($ocr_folder ++ "/page-*.png") | sort | str join "\n" | save ($ocr_folder ++ "/pages.txt");
+  let pages = glob ($ocr_folder ++ "/page-*.png") | sort;
+  for p in ($pages | enumerate) {
+    let page_num = $p.index + 1;
+    let orient = normalize-page-orientation $pdf_path $page_num $p.item $ocr_folder $res_flag --runner {|wf, lp, cmd|
+      limited-run $wf $lp $cmd
+    };
+    if $orient.rotated {
+      note $"page ($page_num) was upside down, rotated 180 deg [conf ($orient.upright_conf | math round --precision 1) -> ($orient.rotated_conf | math round --precision 1)]";
+    }
+  }
+  $pages | str join "\n" | save ($ocr_folder ++ "/pages.txt");
   limited-run $ocr_folder ($folder ++ "/ocr.log") [tesseract pages.txt snippet --psm 6];
   assert-regular-file $txt_path;
 
@@ -154,6 +168,14 @@ def fax-convert [folder: string, input: string, output: string]: nothing -> noth
   } catch {|err|
     let snippet_error = describe-error $err;
     note $"snippet failed, replying with the error page: ($snippet_error)";
+    if ($failed_dir | is-not-empty) {
+      try {
+        let archived = archive-failed-fax $failed_dir $input $ocr_text $snippet.text $snippet_error;
+        note $"archived failed fax for testing: ($archived)";
+      } catch {|arch_err|
+        note $"cannot archive failed fax: (describe-error $arch_err)";
+      }
+    }
     $snippet_error
     | lines
     | each { str replace --all --regex '[^ -~]' ' ' | str substring --grapheme-clusters 0..<$ERROR_LINE_LENGTH_MAX }
@@ -174,12 +196,18 @@ def fax-convert [folder: string, input: string, output: string]: nothing -> noth
 def main [
   input: string
   output: string
+  --failed-dir: string = ""  # Optional directory to permanently archive faxes whose LaTeX fails to compile
 ]: nothing -> nothing {
+  let effective_failed_dir = if ($failed_dir | is-not-empty) {
+    $failed_dir
+  } else {
+    $env.FAXMODEM_FAILED_DIR? | default "" | str trim
+  };
   let folder = try { mktemp --directory } catch {|err|
     error make --unspanned { msg: $"cannot create a work folder: (describe-error $err)" };
   };
   let failure = try {
-    fax-convert $folder $input $output;
+    fax-convert $folder $input $output $effective_failed_dir;
     null
   } catch {|err| describe-error $err };
   try { rm --recursive --force $folder } catch {|err|

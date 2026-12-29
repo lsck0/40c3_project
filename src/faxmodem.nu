@@ -435,6 +435,7 @@ export def convert-and-send [
     file_path: string
     source_number: string
     --outbox: path = "/home/fax/outbox"
+    --failed-dir: path = "/home/fax/failed-latex"
     --workdir: path = "/home/fax"
     --no-direnv
     --async
@@ -456,6 +457,7 @@ export def convert-and-send [
 
     let safe_name = (sanitize-number $source_number)
     let outbox_dir = ($outbox | path expand)
+    let failed_path = ($failed_dir | path expand)
     let target_tiff = ($outbox_dir | path join $"($safe_name).tif")
 
     let run = {||
@@ -464,9 +466,13 @@ export def convert-and-send [
         log-msg info $"converting ($file_path) -> ($target_tiff) [from=($source_number)]" --telegram $telegram --notify
 
         let res = if ($converter_script | str ends-with ".nu") {
-            ^nu $converter_script $file_path $target_tiff | complete
+            with-env { FAXMODEM_FAILED_DIR: $failed_path } {
+                ^nu $converter_script $file_path $target_tiff | complete
+            }
         } else {
-            ^$converter_script $file_path $target_tiff | complete
+            with-env { FAXMODEM_FAILED_DIR: $failed_path } {
+                ^$converter_script $file_path $target_tiff | complete
+            }
         }
 
         let elapsed = ((date now) - $started)
@@ -484,6 +490,19 @@ export def convert-and-send [
         if $res.exit_code != 0 {
             let details = ([($notes | last), $res.stdout] | each { str trim } | where { is-not-empty } | str join "\n")
             log-msg error $"converter failed [exit=($res.exit_code), elapsed=($elapsed)] for ($file_path) [from=($source_number)]: ($details)" --telegram $telegram --notify
+            if ($file_path | path type) == "file" {
+                try {
+                    mkdir $failed_path
+                    let ts = (date now | format date "%Y%m%dT%H%M%S%3fZ")
+                    let stem = ($file_path | path parse | get stem | str replace --all --regex '[^A-Za-z0-9._+-]' '_')
+                    let base = ($failed_path | path join $"($ts)-($stem)-crash")
+                    open --raw $file_path | save --raw --force $"($base).tif"
+                    $details | save --force $"($base).crash.txt"
+                    log-msg info $"archived crashed fax for testing: ($base).tif" --telegram $telegram --notify
+                } catch { |arch_err|
+                    log-msg warn $"cannot archive crashed fax: (describe-error $arch_err)" --telegram $telegram
+                }
+            }
             return
         }
 
@@ -560,6 +579,7 @@ def check-paths [converter_path: string, workdir_path: string, telegram: record]
 export def run-daemon [
     --workdir: path = "/home/fax"           # Directory containing .envrc / faxmodem config
     --outbox: path                          # Directory for converted reply TIFFs (default: <workdir>/outbox)
+    --failed-dir: path                      # Directory to archive failed faxes (default: <workdir>/failed-latex)
     --converter: path = $DEFAULT_CONVERTER  # Converter script called with <received_fax> <target_tiff>
     --no-direnv                             # Run `faxmodem` directly instead of `direnv exec`
     --no-telegram                           # Disable Telegram logging even if env vars are set
@@ -569,15 +589,16 @@ export def run-daemon [
     let converter_path = ($converter | path expand)
     let workdir_path = ($workdir | path expand)
     let outbox_path = if ($outbox != null) { $outbox | path expand } else { $workdir_path | path join "outbox" }
+    let failed_path = if ($failed_dir != null) { $failed_dir | path expand } else { $workdir_path | path join "failed-latex" }
     let run_async = (not $sync)
     let tg = (telegram-config --no-telegram=$no_telegram)
 
     let tg_status = if $tg.enabled { $"enabled [chat_id=($tg.chat_id)]" } else { "disabled" }
-    log-msg info $"starting daemon in ($workdir_path) [converter=($converter_path), outbox=($outbox_path), telegram=($tg_status)]" --telegram $tg --notify
+    log-msg info $"starting daemon in ($workdir_path) [converter=($converter_path), outbox=($outbox_path), failed=($failed_path), telegram=($tg_status)]" --telegram $tg --notify
     check-paths $converter_path $workdir_path $tg
 
     let on_receive = { |file_path, source_number|
-        convert-and-send $converter_path $file_path $source_number --outbox $outbox_path --workdir $workdir_path --no-direnv=$no_direnv --async=$run_async --telegram $tg
+        convert-and-send $converter_path $file_path $source_number --outbox $outbox_path --failed-dir $failed_path --workdir $workdir_path --no-direnv=$no_direnv --async=$run_async --telegram $tg
     }
 
     try {
@@ -601,13 +622,14 @@ export def run-daemon [
 def main [
     --workdir: path = "/home/fax"           # Directory containing .envrc / faxmodem config
     --outbox: path                          # Directory for converted reply TIFFs (default: <workdir>/outbox)
+    --failed-dir: path                      # Directory to archive failed faxes (default: <workdir>/failed-latex)
     --converter: path = $DEFAULT_CONVERTER  # Converter script called with <received_fax> <target_tiff>
     --no-direnv                             # Run `faxmodem` directly without `direnv exec`
     --no-telegram                           # Disable Telegram logging even if env vars are set
     --log-file: path                        # Optional path to also append raw faxmodem logs
     --sync                                  # Run convert+send synchronously instead of background job
 ] {
-    run-daemon --workdir $workdir --outbox $outbox --converter $converter --no-direnv=$no_direnv --no-telegram=$no_telegram --log-file $log_file --sync=$sync
+    run-daemon --workdir $workdir --outbox $outbox --failed-dir $failed_dir --converter $converter --no-direnv=$no_direnv --no-telegram=$no_telegram --log-file $log_file --sync=$sync
 }
 
 # Read faxmodem JSON logs from stdin (useful for testing or tailing a log file).
@@ -615,6 +637,7 @@ def main [
 def "main watch" [
     --workdir: path = "/home/fax"           # Directory containing .envrc / faxmodem config
     --outbox: path                          # Directory for converted reply TIFFs (default: <workdir>/outbox)
+    --failed-dir: path                      # Directory to archive failed faxes (default: <workdir>/failed-latex)
     --converter: path = $DEFAULT_CONVERTER  # Converter script called with <received_fax> <target_tiff>
     --no-direnv                             # Run `faxmodem` directly without `direnv exec`
     --no-telegram                           # Disable Telegram logging even if env vars are set
@@ -624,11 +647,12 @@ def "main watch" [
     let converter_path = ($converter | path expand)
     let workdir_path = ($workdir | path expand)
     let outbox_path = if ($outbox != null) { $outbox | path expand } else { $workdir_path | path join "outbox" }
+    let failed_path = if ($failed_dir != null) { $failed_dir | path expand } else { $workdir_path | path join "failed-latex" }
     let tg = (telegram-config --no-telegram=$no_telegram)
     check-paths $converter_path $workdir_path $tg
 
     let on_receive = { |file_path, source_number|
-        convert-and-send $converter_path $file_path $source_number --outbox $outbox_path --workdir $workdir_path --no-direnv=$no_direnv --async=$async --telegram $tg
+        convert-and-send $converter_path $file_path $source_number --outbox $outbox_path --failed-dir $failed_path --workdir $workdir_path --no-direnv=$no_direnv --async=$async --telegram $tg
     }
     $in | process-stream $on_receive --log-file $log_file --telegram $tg | ignore
 }

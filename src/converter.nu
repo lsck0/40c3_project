@@ -2,7 +2,8 @@ use error.nu describe-error
 
 let MARKER = ">>>MARKER<<<"
 let RESOLUTION_DPI = "204x196"
-let PAGE_WIDTH_PX = 1728 # the standard fax width, A4 at 204 dpi is only 1687
+let PAGE_SIZE_PX = "1728x2292" # the standard fax width, A4 at 204 dpi is only 1687 wide
+let PAGE_OFFSET_PT = 7.2 # centres A4 on the wider page
 let STEP_TIMEOUT_S = 30
 let TIMEOUT_EXIT_CODES = [124 137]
 let FILE_SIZE_BYTES_MAX = 64_000_000
@@ -106,10 +107,10 @@ def tex-to-tiff [work_folder: string, log_path: string]: nothing -> string {
     lualatex --no-shell-escape --no-socket --interaction=nonstopmode page.tex
   ];
   assert-regular-file ($work_folder ++ "/page.pdf");
-  limited-run $work_folder ($log_path ++ ".magick") [
-    magick -density $RESOLUTION_DPI -units PixelsPerInch page.pdf -background white -alpha remove
-    -gravity center -extent $"($PAGE_WIDTH_PX)x" -threshold "50%"
-    -type bilevel -depth 1 -strip page.tiff
+  limited-run $work_folder ($log_path ++ ".gs") [
+    gs -q -dSAFER -dBATCH -dNOPAUSE -sDEVICE=tiffg4 -sCompression=none $"-r($RESOLUTION_DPI)"
+    -dFIXEDMEDIA $"-g($PAGE_SIZE_PX)" -sOutputFile=page.tiff
+    -c $"<</PageOffset [($PAGE_OFFSET_PT) 0]>> setpagedevice" -f page.pdf
   ];
   assert-regular-file $tiff_path;
 

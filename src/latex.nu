@@ -110,26 +110,60 @@ def repair-text-line []: string -> string {
   } | str join '$');
 }
 
+# Fix a single environment name candidate against known environments.
+def match-environment [
+  raw_name: string
+  kind: string
+  open: any
+  known: list<string>
+]: nothing -> any {
+  let raw = $raw_name | str replace --all ' ' '';
+  let name = $raw | str replace --regex '(?<=[a-z])[^A-Za-z]+$|(?<=[a-z]{3})x\*?$' '*';
+  let distance_max = [1 (($name | str length) // 3)] | math max;
+  if $kind == "end" and $open != null and (($open | str distance $name) <= $distance_max) {
+    $open
+  } else if $raw in $known {
+    $raw
+  } else if $name in $known {
+    $name
+  } else {
+    closest $name $known $distance_max
+  }
+}
+
+# Fix standalone \begin / \end lines where `{` or `}` was misread as a letter (e.g. `\beginiequat tony`).
+def repair-garbled-env-lines []: string -> string {
+  let known = environments;
+  $in
+  | lines
+  | each {|line|
+    let m = $line | parse --regex '^(?<indent>\s*)(?:\\[A-Za-z]?|[A-Za-z|/])?(?<kind>begin|end)\s*(?<open>[{(\[il1|c])?\s*(?<name>[A-Za-z0-9 *]{2,20})\s*(?<close>[})\]])?\s*$';
+    if ($m | is-empty) { return $line }
+    let row = $m | first;
+    # Already has real braces -> let repair-environments handle it with open-stack tracking
+    if ($row.open in ['{' '(' '[']) and ($row.close in ['}' ')' ']']) { return $line }
+    # Try matching name as-is, and also with a trailing misread `}` (`y`, `j`, `1`, `|`, `t`) stripped
+    let candidates = [
+      $row.name
+      ($row.name | str replace --regex '[yj1|t]\s*$' '')
+    ] | uniq | where { ($in | str trim | str length) >= 2 };
+    let matched = $candidates | each {|c| match-environment $c $row.kind null $known } | compact;
+    if ($matched | is-empty) { return $line }
+    $"($row.indent)\\($row.kind){($matched | first)}"
+  }
+  | str join "\n"
+}
+
 # Fix the name in every \begin and \end, preferring the name of the environment that is open.
 def repair-environments []: string -> string {
   let known = environments;
   let pieces = $in
+    | repair-garbled-env-lines
     | parse --regex `(?s)(?<before>.*?)(?<tag>(?<![A-Za-z\\])(?:\\[A-Za-z]?|[A-Za-z|/])?(?<kind>begin|end) ?[{(\[](?<name>[^{}()\[\]\\\n]{2,20})[})\]]|\z)`;
   let result = $pieces | reduce --fold { text: "", open: [] } {|piece, state|
     if ($piece.kind | is-empty) { return { text: ($state.text ++ $piece.before ++ $piece.tag), open: $state.open } }
-    let raw = $piece.name | str replace --all ' ' '';
-    let name = $raw | str replace --regex '(?<=[a-z])[^A-Za-z]+$|(?<=[a-z]{3})x\*?$' '*';
-    let distance_max = [1 (($name | str length) // 3)] | math max;
     let open = $state.open | last 1 | get -o 0;
-    let fixed = if $piece.kind == "end" and $open != null and (($open | str distance $name) <= $distance_max) {
-      $open
-    } else if $raw in $known {
-      $raw
-    } else if $name in $known {
-      $name
-    } else {
-      closest $name $known $distance_max
-    };
+    let fixed = match-environment $piece.name $piece.kind $open $known;
     if $fixed == null { return { text: ($state.text ++ $piece.before ++ $piece.tag), open: $state.open } }
     let still_open = if $piece.kind == "begin" { $state.open ++ [$fixed] } else { $state.open | drop 1 };
     { text: $"($state.text)($piece.before)\\($piece.kind){($fixed)}", open: $still_open }
@@ -158,6 +192,8 @@ def repair-characters []: string -> string {
   $in
   | str replace --all '§' '$'
   | str replace --all '¢' 'c'
+  | str replace --all --regex '[‘’]' "'"
+  | str replace --all --regex '[“”]' '"'
   | str replace --all --regex '(?m)^(\s*)[N|]\[' '${1}\['
   | str replace --all --regex '(?<!\\)\\([A-Za-z]?)1([A-Za-z]{2,})' '\${1}${2}'
   | lines

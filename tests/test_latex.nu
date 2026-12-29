@@ -20,6 +20,14 @@ def test-repair-environments [] {
     let fixed = ($input | repair-latex)
     assert ($fixed | str contains '\begin{equation}')
     assert ($fixed | str contains '\end{equation}')
+
+    # Real fax OCR where `{` was misread as `i` and `}` as `y` (`\beginiequat tony`)
+    let real_ocr = "Stokes‘ theorem:\n\n\\beginiequat tony\n\n\\int_M d\\omega = \\int_{\\partial M} \\omega\n\\end{equation}"
+    let real_fixed = ($real_ocr | repair-latex | sanitize-latex)
+    assert equal $real_fixed.removed []
+    assert ($real_fixed.text | str contains "Stokes' theorem:")
+    assert ($real_fixed.text | str contains '\begin{equation}')
+    assert ($real_fixed.text | str contains '\end{equation}')
 }
 
 def test-repair-commands [] {

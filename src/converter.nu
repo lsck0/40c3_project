@@ -7,7 +7,6 @@ let STEP_TIMEOUT_S = 30
 let TIMEOUT_EXIT_CODES = [124 137]
 let FILE_SIZE_BYTES_MAX = 64_000_000
 let MEMORY_SIZE_BYTES_MAX = 1_000_000_000
-let TASK_COUNT_MAX = 128
 
 let WRAPPER_SNIPPET = r#'\documentclass[11pt, a4paper]{article}
 \usepackage[T1]{fontenc}
@@ -71,33 +70,21 @@ let WRAPPER_ERROR = r#'\documentclass[11pt, a4paper]{article}
 
 let FONT_CONFIG = "[db]\nlocation-precedence = local\n"
 
-def sandbox-run [work_folder: string, log_path: string, command: list<string>]: nothing -> nothing {
+# The input comes from strangers. The environment is emptied because it holds the bot token, and tex
+# cannot run commands or write outside of the work folder. It can still READ every file that this user
+# can read: luatex ignores openin_any.
+def limited-run [work_folder: string, log_path: string, command: list<string>]: nothing -> nothing {
+  let environment = [
+    --ignore-environment $"--chdir=($work_folder)"
+    $"PATH=($env.PATH | str join ':')" $"HOME=($work_folder)" $"TMPDIR=($work_folder)" LANG=C.UTF-8
+    openout_any=p
+  ];
   let limits = [
-    --user --scope --quiet --collect
-    -p $"MemoryMax=($MEMORY_SIZE_BYTES_MAX)" -p MemorySwapMax=0 -p $"TasksMax=($TASK_COUNT_MAX)"
     timeout --kill-after=1 $"($STEP_TIMEOUT_S)"
-    prlimit $"--fsize=($FILE_SIZE_BYTES_MAX)" --core=0
+    prlimit $"--as=($MEMORY_SIZE_BYTES_MAX)" $"--fsize=($FILE_SIZE_BYTES_MAX)" --core=0
   ];
-  let isolation = [
-    --unshare-all --unshare-user --disable-userns --die-with-parent --new-session --cap-drop ALL
-    --hostname sandbox --clearenv
-    --setenv PATH /usr/bin --setenv HOME /tmp --setenv LANG C.UTF-8
-    --ro-bind /usr /usr
-    --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib /lib64
-    --ro-bind /etc/fonts /etc/fonts
-    --ro-bind /etc/ImageMagick-6 /etc/ImageMagick-6
-    --ro-bind /etc/texmf /etc/texmf
-    --ro-bind /var/lib/texmf /var/lib/texmf
-    --dev /dev
-    --size $"($FILE_SIZE_BYTES_MAX)" --tmpfs /tmp
-    --bind $work_folder /tmp/work --chdir /tmp/work
-  ];
-  # a daemon started outside a login session lacks the variable that systemd-run --user needs
-  let runtime_folder = $env.XDG_RUNTIME_DIR? | default $"/run/user/(id -u)";
   try {
-    with-env { XDG_RUNTIME_DIR: $runtime_folder } {
-      ^systemd-run ...$limits bwrap ...$isolation -- ...$command o+e> $log_path;
-    }
+    ^env ...$environment ...$limits ...$command o+e> $log_path;
   } catch {|err|
     let reason = if $err.exit_code? in $TIMEOUT_EXIT_CODES { $"timed out after ($STEP_TIMEOUT_S)s or was killed" } else { describe-error $err };
     let log = try { open --raw $log_path | decode utf-8 | lines | last ($ERROR_LINE_COUNT_MAX - 1) } catch { ["no log was written"] };
@@ -115,11 +102,11 @@ def tex-to-tiff [work_folder: string, log_path: string]: nothing -> string {
   let tiff_path = $work_folder ++ "/page.tiff";
 
   $FONT_CONFIG | save ($work_folder ++ "/luaotfload.conf");
-  sandbox-run $work_folder $log_path [
+  limited-run $work_folder $log_path [
     lualatex --no-shell-escape --no-socket --interaction=nonstopmode page.tex
   ];
   assert-regular-file ($work_folder ++ "/page.pdf");
-  sandbox-run $work_folder ($log_path ++ ".magick") [
+  limited-run $work_folder ($log_path ++ ".magick") [
     magick -density $RESOLUTION_DPI -units PixelsPerInch page.pdf -background white -alpha remove
     -gravity center -extent $"($PAGE_WIDTH_PX)x" -threshold "50%"
     -type bilevel -depth 1 -strip page.tiff
@@ -140,7 +127,7 @@ def fax-convert [folder: string, input: string, output: string]: nothing -> noth
 
   # `cp` only prints its write errors and still succeeds, `save` raises them
   open --raw $input | save --raw ($ocr_folder ++ "/input.tiff");
-  sandbox-run $ocr_folder ($folder ++ "/ocr.log") [tesseract input.tiff snippet];
+  limited-run $ocr_folder ($folder ++ "/ocr.log") [tesseract input.tiff snippet];
   assert-regular-file $txt_path;
 
   let snippet = open --raw $txt_path | decode utf-8;

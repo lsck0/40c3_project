@@ -104,7 +104,7 @@ export def simulate-fax-noise [
     }
 
     if $effective_skew != 0.0 {
-        $args = ($args | append ["-background", "white", "-rotate", ($effective_skew | math round --precision 2 | into string)])
+        $args = ($args | append ["-background", "white", "-rotate", ($effective_skew | math round --precision 2 | into string), "+repage"])
     }
 
     if $clamped > 0.0 {
@@ -123,7 +123,7 @@ export def simulate-fax-noise [
         $args = ($args | append ["-units", "PixelsPerInch", "-density", "204x196"])
     }
 
-    $args = ($args | append ["-threshold", "50%", "-type", "Bilevel", "-depth", "1", "-compress", "None", $output])
+    $args = ($args | append ["+repage", "-threshold", "50%", "-type", "Bilevel", "-depth", "1", "-compress", "None", $output])
 
     let conv_bin = ($im.convert | first)
     let conv_args = (($im.convert | skip 1) | append $args)

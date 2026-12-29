@@ -131,17 +131,18 @@ def match-environment [
   }
 }
 
-# Fix standalone \begin / \end lines where `{` or `}` was misread as a letter (e.g. `\beginiequat tony`).
+# Fix standalone \begin / \end lines where `{` or `}` was misread as a letter or has trailing noise
+# (e.g. `\beginiequat tony`, `\beginiequation}+`).
 def repair-garbled-env-lines []: string -> string {
   let known = environments;
   $in
   | lines
   | each {|line|
-    let m = $line | parse --regex '^(?<indent>\s*)(?:\\[A-Za-z]?|[A-Za-z|/])?(?<kind>begin|end)\s*(?<open>[{(\[il1|c])?\s*(?<name>[A-Za-z0-9 *]{2,20})\s*(?<close>[})\]])?\s*$';
+    let m = $line | parse --regex '^(?<indent>\s*)(?:\\[A-Za-z]?|[A-Za-z|/])?(?<kind>begin|end)\s*(?<open>[{(\[il1|c])?\s*(?<name>[A-Za-z0-9 *]{2,20})\s*(?<close>[})\]])?(?<trail>[^A-Za-z0-9\\{}()\[\]\s]{0,3})\s*$';
     if ($m | is-empty) { return $line }
     let row = $m | first;
-    # Already has real braces -> let repair-environments handle it with open-stack tracking
-    if ($row.open in ['{' '(' '[']) and ($row.close in ['}' ')' ']']) { return $line }
+    # Already has real braces and no trailing speckle -> let repair-environments handle it with open-stack tracking
+    if ($row.open in ['{' '(' '[']) and ($row.close in ['}' ')' ']']) and ($row.trail | is-empty) { return $line }
     # Try matching name as-is, and also with a trailing misread `}` (`y`, `j`, `1`, `|`, `t`) stripped
     let candidates = [
       $row.name

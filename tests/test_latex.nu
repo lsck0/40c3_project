@@ -28,6 +28,13 @@ def test-repair-environments [] {
     assert ($real_fixed.text | str contains "Stokes' theorem:")
     assert ($real_fixed.text | str contains '\begin{equation}')
     assert ($real_fixed.text | str contains '\end{equation}')
+
+    # Real fax OCR with misread `{` AND trailing speckle (`\beginiequation}+`)
+    let speckle_ocr = "Stokes' theorem:\n\n\\beginiequation}+\n\n\\int_M d\\omega = \\int_{\\partial M} \\omega\n\\end{equation}"
+    let speckle_fixed = ($speckle_ocr | repair-latex | sanitize-latex)
+    assert equal $speckle_fixed.removed []
+    assert ($speckle_fixed.text | str contains '\begin{equation}')
+    assert not ($speckle_fixed.text | str contains '}+')
 }
 
 def test-repair-commands [] {

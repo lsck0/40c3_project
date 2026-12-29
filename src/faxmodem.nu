@@ -8,12 +8,18 @@
 #
 # Optional Telegram logging: set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
 # (or `TELEGRAM_CHANNEL_ID`) in the environment. If either is unset, Telegram
-# logging is disabled and logs go to stdout only.
+# logging is disabled and logs go to stdout only. Received faxes and replies are
+# logged to Telegram as images.
 
 use error.nu describe-error
 
 const DEFAULT_CONVERTER = (path self | path dirname | path join "converter.nu")
 const TELEGRAM_MAX_LEN = 4000
+const TELEGRAM_API = "https://api.telegram.org"
+const PREVIEW_DPI = 100
+const PREVIEW_WIDTH_PX = 847 # every fax page is 215 mm wide
+const PREVIEW_PAGE_COUNT_MAX = 10
+const PREVIEW_TIMEOUT_S = 30
 
 # Read Telegram logging configuration from environment variables.
 export def telegram-config [--no-telegram]: nothing -> record {
@@ -52,7 +58,7 @@ export def send-telegram [
         $text
     }
 
-    let url = $"https://api.telegram.org/bot($tg.token)/sendMessage"
+    let url = $"($TELEGRAM_API)/bot($tg.token)/sendMessage"
     let payload = {
         chat_id: $tg.chat_id
         text: $truncated
@@ -92,6 +98,103 @@ export def send-telegram [
         do $post_logged
     } else {
         job spawn $post_logged | ignore
+    }
+}
+
+# Upload one file to Telegram. Throws without the url, which contains the bot token.
+def telegram-upload [tg: record, method: string, field: string, path: string, caption: string]: nothing -> nothing {
+    let payload = { chat_id: $tg.chat_id, caption: $caption } | insert $field (open --raw $path | into binary)
+    let resp = try {
+        (
+            http post
+                --content-type multipart/form-data
+                --max-time 30sec
+                --allow-errors
+                --full
+                $"($TELEGRAM_API)/bot($tg.token)/($method)"
+                $payload
+        )
+    } catch { |err|
+        error make --unspanned { msg: $"($method) failed: ($err.msg)" }
+    }
+    let status = ($resp | get -o status)
+    if $status == null {
+        error make --unspanned { msg: $"($method) failed: ($resp | get -o error | default 'network error')" }
+    } else if $status != 200 {
+        error make --unspanned { msg: $"($method) failed [http=($status)]: ($resp | get -o body.description)" }
+    }
+}
+
+# Render the pages of a TIFF as PNGs, because Telegram shows no preview for a TIFF.
+# tesseract wraps the TIFF in a PDF: ghostscript cannot read a TIFF, and the converter needs both anyway.
+def tiff-to-pngs [tiff_path: string, folder: string]: nothing -> list<string> {
+    let pdf = (^timeout $PREVIEW_TIMEOUT_S tesseract $tiff_path $"($folder)/preview" pdf | complete)
+    if $pdf.exit_code != 0 {
+        error make --unspanned { msg: $"tesseract failed [exit=($pdf.exit_code)]: ($pdf.stderr | str trim)" }
+    }
+    # tesseract uses the vertical resolution for both axes, which stretches low resolution faxes
+    let width_pt = (
+        open --raw $"($folder)/preview.pdf" | into binary | decode iso-8859-1
+        | parse --regex '/MediaBox \[0 0 (?<width>[\d.]+)' | first | get width | into float
+    )
+    let horizontal_dpi = ($PREVIEW_WIDTH_PX * 72 / $width_pt)
+    let png = (
+        ^timeout $PREVIEW_TIMEOUT_S gs -q -dSAFER -dBATCH -dNOPAUSE -sDEVICE=pnggray -dTextAlphaBits=4 -dGraphicsAlphaBits=4
+            $"-r($horizontal_dpi)x($PREVIEW_DPI)" $"-dLastPage=($PREVIEW_PAGE_COUNT_MAX)"
+            $"-sOutputFile=($folder)/page-%02d.png" $"($folder)/preview.pdf"
+        | complete
+    )
+    if $png.exit_code != 0 {
+        error make --unspanned { msg: $"gs failed [exit=($png.exit_code)]: ($png.stderr)($png.stdout)" }
+    }
+    let pages = (glob $"($folder)/page-*.png" | sort)
+    if ($pages | is-empty) {
+        error make --unspanned { msg: "gs rendered no pages" }
+    }
+    $pages
+}
+
+# Show a fax TIFF in the Telegram log as images, or as the raw file if it cannot be rendered.
+# Never throws: a failed preview must not stop the reply.
+export def send-telegram-tiff [
+    tg: record
+    tiff_path: string
+    caption: string
+    --sync
+] {
+    if not ($tg.enabled? | default false) {
+        return
+    }
+
+    try {
+        # copied first, because the next fax from the same number overwrites the reply
+        let folder = (mktemp --directory)
+        let copy = $"($folder)/fax.tif"
+        try { open --raw $tiff_path | save --raw $copy } catch { |err|
+            rm --recursive --force $folder
+            error make --unspanned { msg: (describe-error $err) }
+        }
+
+        let send = {||
+            try {
+                let pages = (tiff-to-pngs $copy $folder)
+                for page in ($pages | enumerate) {
+                    telegram-upload $tg sendPhoto photo $page.item $"($caption) [page ($page.index + 1)/($pages | length)]"
+                }
+            } catch { |err|
+                log-msg warn $"no preview for ($tiff_path), sending the file: (describe-error $err)" --telegram $tg --notify --sync-telegram
+                try { telegram-upload $tg sendDocument document $copy $caption } catch { |err|
+                    log-msg warn $"telegram upload failed for ($tiff_path): (describe-error $err)" --telegram $tg --notify --sync-telegram
+                }
+            }
+            try { rm --recursive --force $folder } catch { |err|
+                log-msg warn $"cannot remove ($folder): (describe-error $err)"
+            }
+        }
+
+        if $sync { do $send } else { job spawn $send | ignore }
+    } catch { |err|
+        log-msg warn $"telegram preview failed for ($tiff_path): (describe-error $err)" --telegram $tg --notify
     }
 }
 
@@ -337,6 +440,8 @@ export def convert-and-send [
     --telegram: record = { enabled: false, token: "", chat_id: "" }
     --send-fn: closure
 ] {
+    send-telegram-tiff $telegram $file_path $"received from ($source_number)" --sync=(not $async)
+
     if $source_number == "unknown" or ($source_number | str trim | is-empty) {
         log-msg warn $"skipping ($file_path): unknown source number" --telegram $telegram --notify
         return
@@ -375,6 +480,8 @@ export def convert-and-send [
             log-msg warn $"converter output for ($file_path): ($res.stderr | str trim)" --telegram $telegram --notify
         }
         log-msg info $"converted ($file_path) -> ($target_tiff) [size=($size), elapsed=($elapsed)]" --telegram $telegram --notify
+
+        send-telegram-tiff $telegram $target_tiff $"reply to ($source_number)" --sync=(not $async)
 
         if ($send_fn != null) {
             do $send_fn $source_number $target_tiff

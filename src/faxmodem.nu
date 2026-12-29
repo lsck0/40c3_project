@@ -12,12 +12,14 @@
 # logged to Telegram as images.
 
 use error.nu describe-error
+use tiff.nu fax-resolution
 
 const DEFAULT_CONVERTER = (path self | path dirname | path join "converter.nu")
 const TELEGRAM_MAX_LEN = 4000
+const TELEGRAM_ATTEMPT_COUNT_MAX = 5
 const TELEGRAM_API = "https://api.telegram.org"
+const FAX_INTERVAL_MIN = 1min # one fax per number, faster ones are dropped
 const PREVIEW_DPI = 100
-const PREVIEW_WIDTH_PX = 847 # every fax page is 215 mm wide
 const PREVIEW_PAGE_COUNT_MAX = 10
 const PREVIEW_TIMEOUT_S = 30
 
@@ -41,6 +43,27 @@ export def telegram-config [--no-telegram]: nothing -> record {
     }
 }
 
+# Run a request and wait when Telegram asks for it: a group accepts 20 messages per minute.
+# Throws without the url, which contains the bot token.
+def telegram-post [request: closure, method: string]: nothing -> nothing {
+    for attempt in 1..$TELEGRAM_ATTEMPT_COUNT_MAX {
+        let resp = try { do $request } catch { |err|
+            error make --unspanned { msg: $"($method) failed: ($err.msg)" }
+        }
+        let status = ($resp | get -o status)
+        if $status == 200 {
+            return
+        }
+        if $status == null {
+            error make --unspanned { msg: $"($method) failed: ($resp | get -o error | default 'network error')" }
+        }
+        if $status != 429 or $attempt == $TELEGRAM_ATTEMPT_COUNT_MAX {
+            error make --unspanned { msg: $"($method) failed [http=($status)]: ($resp | get -o body.description)" }
+        }
+        sleep ($"($resp | get -o body.parameters.retry_after | default 5)sec" | into duration)
+    }
+}
+
 # Send a plain-text message to Telegram via Bot API `sendMessage`.
 # Never throws and never logs the bot token.
 export def send-telegram [
@@ -52,37 +75,15 @@ export def send-telegram [
         return
     }
 
-    let truncated = if ($text | str length) > $TELEGRAM_MAX_LEN {
-        $"($text | str substring 0..<$TELEGRAM_MAX_LEN)..."
-    } else {
-        $text
-    }
+    let chunks = ($text | split chars | chunks $TELEGRAM_MAX_LEN | each { str join })
 
     let url = $"($TELEGRAM_API)/bot($tg.token)/sendMessage"
-    let payload = {
-        chat_id: $tg.chat_id
-        text: $truncated
-        disable_web_page_preview: true
-    }
-
     let post = {||
-        let resp = (
-            http post
-                --content-type application/json
-                --max-time 5sec
-                --allow-errors
-                --full
-                $url
-                $payload
-        )
-        let status = ($resp | get -o status)
-        if ($status == null) {
-            let ts = (date now | format date "%Y-%m-%dT%H:%M:%SZ")
-            let err_msg = ($resp | get -o error | default "network error")
-            print $"[($ts)] [WARN] telegram send failed: ($err_msg)"
-        } else if $status != 200 {
-            let ts = (date now | format date "%Y-%m-%dT%H:%M:%SZ")
-            print $"[($ts)] [WARN] telegram send failed [http=($status)]"
+        for chunk in $chunks {
+            let payload = { chat_id: $tg.chat_id, text: $chunk, disable_web_page_preview: true }
+            telegram-post {
+                http post --content-type application/json --max-time 5sec --allow-errors --full $url $payload
+            } "sendMessage"
         }
     }
 
@@ -101,10 +102,10 @@ export def send-telegram [
     }
 }
 
-# Upload one file to Telegram. Throws without the url, which contains the bot token.
+# Upload one file to Telegram. Throws on failure.
 def telegram-upload [tg: record, method: string, field: string, path: string, caption: string]: nothing -> nothing {
     let payload = { chat_id: $tg.chat_id, caption: $caption } | insert $field (open --raw $path | into binary)
-    let resp = try {
+    telegram-post {
         (
             http post
                 --content-type multipart/form-data
@@ -114,15 +115,7 @@ def telegram-upload [tg: record, method: string, field: string, path: string, ca
                 $"($TELEGRAM_API)/bot($tg.token)/($method)"
                 $payload
         )
-    } catch { |err|
-        error make --unspanned { msg: $"($method) failed: ($err.msg)" }
-    }
-    let status = ($resp | get -o status)
-    if $status == null {
-        error make --unspanned { msg: $"($method) failed: ($resp | get -o error | default 'network error')" }
-    } else if $status != 200 {
-        error make --unspanned { msg: $"($method) failed [http=($status)]: ($resp | get -o body.description)" }
-    }
+    } $method
 }
 
 # Render the pages of a TIFF as PNGs, because Telegram shows no preview for a TIFF.
@@ -132,15 +125,9 @@ def tiff-to-pngs [tiff_path: string, folder: string]: nothing -> list<string> {
     if $pdf.exit_code != 0 {
         error make --unspanned { msg: $"tesseract failed [exit=($pdf.exit_code)]: ($pdf.stderr | str trim)" }
     }
-    # tesseract uses the vertical resolution for both axes, which stretches low resolution faxes
-    let width_pt = (
-        open --raw $"($folder)/preview.pdf" | into binary | decode iso-8859-1
-        | parse --regex '/MediaBox \[0 0 (?<width>[\d.]+)' | first | get width | into float
-    )
-    let horizontal_dpi = ($PREVIEW_WIDTH_PX * 72 / $width_pt)
     let png = (
         ^timeout $PREVIEW_TIMEOUT_S gs -q -dSAFER -dBATCH -dNOPAUSE -sDEVICE=pnggray -dTextAlphaBits=4 -dGraphicsAlphaBits=4
-            $"-r($horizontal_dpi)x($PREVIEW_DPI)" $"-dLastPage=($PREVIEW_PAGE_COUNT_MAX)"
+            (fax-resolution $"($folder)/preview.pdf" $PREVIEW_DPI) $"-dLastPage=($PREVIEW_PAGE_COUNT_MAX)"
             $"-sOutputFile=($folder)/page-%02d.png" $"($folder)/preview.pdf"
         | complete
     )
@@ -302,8 +289,8 @@ export def parse-log-line [line: string]: nothing -> any {
         }
     }
 
-    # 5. Daemon lifecycle & warnings/errors (skip noisy sip.stack scanner packet drops).
-    if $component == "faxmodem" or ($level in ["warn", "error"] and $component != "sip.stack") {
+    # 5. Everything else, except the noisy sip.stack scanner packet drops.
+    if $component != "sip.stack" and ($msg | is-not-empty) {
         return {
             kind: "daemon_log"
             level: (if ($level | is-not-empty) { $level } else { "info" })
@@ -336,7 +323,7 @@ export def sanitize-number [number: string]: nothing -> string {
 }
 
 # Pure state transition for a single log line.
-# `state` maps `tag -> sip_user`.
+# `state` maps `tag -> sip_user`, and under `accepted_at` the time of the last fax of each number.
 # `on_receive` is a closure invoked as `do $on_receive $file $source_number`.
 export def handle-line [
     line: string
@@ -364,6 +351,20 @@ export def handle-line [
                 log-msg warn $"tag=($ev.tag) SIP From '($sip_user)' differs from T.30 TSI '($ev.remote_id)'; using '($source_number)'" --telegram $telegram --notify
             }
 
+            let now = (date now)
+            # only the numbers inside the interval are kept, so the record stays small
+            let accepted_at = (
+                $state | get -o accepted_at | default {}
+                | transpose number time | where { |row| $now - $row.time < $FAX_INTERVAL_MIN }
+                | reduce --fold {} { |row, kept| $kept | insert $row.number $row.time }
+            )
+            let last_fax = ($accepted_at | get -o $source_number)
+
+            if $ev.result == "OK" and $ev.pages > 0 and $last_fax != null {
+                log-msg warn $"rate limit: dropping fax tag=($ev.tag) from=($source_number) pages=($ev.pages), the last one came ($now - $last_fax) ago file=($ev.file)" --telegram $telegram --notify
+                return ($next_state | upsert accepted_at $accepted_at)
+            }
+
             if $ev.result == "OK" and $ev.pages > 0 {
                 log-msg info $"fax received tag=($ev.tag) from=($source_number) pages=($ev.pages) duration=($ev.duration_ms)ms file=($ev.file)" --telegram $telegram --notify
                 try {
@@ -371,11 +372,11 @@ export def handle-line [
                 } catch { |err|
                     log-msg error $"handler failed for ($ev.file) from ($source_number): (describe-error $err)" --telegram $telegram --notify
                 }
-            } else {
-                log-msg warn $"skipping fax tag=($ev.tag) from=($source_number): result='($ev.result)' pages=($ev.pages)" --telegram $telegram --notify
+                return ($next_state | upsert accepted_at ($accepted_at | upsert $source_number $now))
             }
+            log-msg warn $"skipping fax tag=($ev.tag) from=($source_number): result='($ev.result)' pages=($ev.pages)" --telegram $telegram --notify
 
-            $next_state
+            $next_state | upsert accepted_at $accepted_at
         }
         "send_finished" => {
             let lvl = if $ev.level == "error" { "error" } else { "info" }
@@ -383,18 +384,16 @@ export def handle-line [
             $state
         }
         "spool_event" => {
-            let notify = ($ev.level in ["warn", "error"])
             let lvl = if ($ev.level | is-not-empty) { $ev.level } else { "info" }
-            log-msg $lvl $"spool ($ev.event): ($ev.msg)" --telegram $telegram --notify=$notify
+            log-msg $lvl $"spool ($ev.event): ($ev.msg)" --telegram $telegram --notify
             $state
         }
         "daemon_log" => {
-            let notify = ($ev.level == "error")
-            log-msg $ev.level $"[($ev.component)] ($ev.msg)" --telegram $telegram --notify=$notify
+            log-msg $ev.level $"[($ev.component)] ($ev.msg)" --telegram $telegram --notify
             $state
         }
         "raw" => {
-            log-msg info $"[daemon] ($ev.msg)" --telegram $telegram
+            log-msg info $"[daemon] ($ev.msg)" --telegram $telegram --notify
             $state
         }
         _ => $state
@@ -410,7 +409,7 @@ export def send-fax [
     --telegram: record = { enabled: false, token: "", chat_id: "" }
 ] {
     let workdir_path = ($workdir | path expand)
-    log-msg info $"enqueueing reply ($tiff_path) -> ($target_number)" --telegram $telegram
+    log-msg info $"enqueueing reply ($tiff_path) -> ($target_number)" --telegram $telegram --notify
 
     let res = if $no_direnv {
         cd $workdir_path
@@ -454,7 +453,7 @@ export def convert-and-send [
     let run = {||
         mkdir $outbox_dir
         let started = (date now)
-        log-msg info $"converting ($file_path) -> ($target_tiff) [from=($source_number)]" --telegram $telegram
+        log-msg info $"converting ($file_path) -> ($target_tiff) [from=($source_number)]" --telegram $telegram --notify
 
         let res = if ($converter_script | str ends-with ".nu") {
             ^nu $converter_script $file_path $target_tiff | complete
@@ -464,8 +463,18 @@ export def convert-and-send [
 
         let elapsed = ((date now) - $started)
 
+        # the converter ends each note with a form feed, a crash message comes last without one
+        let notes = ($res.stderr | split row (char --integer 12) | each { str trim })
+        # one job sends them in order, and the reply fax does not wait for telegram
+        let report = {||
+            for note in ($notes | drop 1 | where { is-not-empty }) {
+                log-msg info $"[from=($source_number)] ($note)" --telegram $telegram --notify --sync-telegram
+            }
+        }
+        if $async { job spawn $report | ignore } else { do $report }
+
         if $res.exit_code != 0 {
-            let details = ([$res.stderr, $res.stdout] | each { str trim } | where { is-not-empty } | str join "\n")
+            let details = ([($notes | last), $res.stdout] | each { str trim } | where { is-not-empty } | str join "\n")
             log-msg error $"converter failed [exit=($res.exit_code), elapsed=($elapsed)] for ($file_path) [from=($source_number)]: ($details)" --telegram $telegram --notify
             return
         }
@@ -476,8 +485,8 @@ export def convert-and-send [
         }
 
         let size = (ls $target_tiff | first | get size)
-        if ($res.stderr | str trim | is-not-empty) {
-            log-msg warn $"converter output for ($file_path): ($res.stderr | str trim)" --telegram $telegram --notify
+        if ($notes | last | is-not-empty) {
+            log-msg warn $"converter output for ($file_path): ($notes | last)" --telegram $telegram --notify
         }
         log-msg info $"converted ($file_path) -> ($target_tiff) [size=($size), elapsed=($elapsed)]" --telegram $telegram --notify
 

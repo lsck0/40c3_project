@@ -13,6 +13,7 @@ def main [] {
     test-convert-and-send-success
     test-convert-and-send-failure-archives-fax
     test-invalid-source-number-rejected
+    test-blocklist
     print "All faxmodem tests passed!"
 }
 
@@ -168,4 +169,38 @@ def test-invalid-source-number-rejected [] {
 
     assert equal ($sent_log | path exists) false
     rm --recursive --force $tmp
+}
+
+def test-blocklist [] {
+    # Default blocklist blocks 10000 and 31205550144 (with or without leading '+')
+    assert equal (faxmodem is-blocked "10000") true
+    assert equal (faxmodem is-blocked "31205550144") true
+    assert equal (faxmodem is-blocked "+31205550144") true
+    assert equal (faxmodem is-blocked "82393") false
+
+    # Extra numbers via FAXMODEM_BLOCKLIST env var
+    let extra_blocked = (with-env { FAXMODEM_BLOCKLIST: "55555, +4912345" } {
+        (faxmodem is-blocked "55555") and (faxmodem is-blocked "4912345") and (faxmodem is-blocked "10000")
+    })
+    assert equal $extra_blocked true
+
+    # Blocked faxes in stream must not trigger handler
+    let lines = [
+        '{"ts":"2026-12-29T19:50:00.000Z","level":"info","component":"sip","msg":"inbound call 0 from <sip:10000@voip.eventphone.de>, answering (tag=in-10 -> /home/fax/inbox/b1.tif)"}'
+        '{"ts":"2026-12-29T19:50:15.000Z","level":"info","component":"receive","event":"fax received","msg":"tag=in-10 file=\"/home/fax/inbox/b1.tif\" result=\"OK\" pages=1 bit_rate=9600 v34=no ecm=yes remote_id=\"10000\" sip_status=200 duration_ms=15000"}'
+        '{"ts":"2026-12-29T19:51:00.000Z","level":"info","component":"sip","msg":"inbound call 1 from <sip:+31205550144@voip.eventphone.de>, answering (tag=in-11 -> /home/fax/inbox/b2.tif)"}'
+        '{"ts":"2026-12-29T19:51:15.000Z","level":"info","component":"receive","event":"fax received","msg":"tag=in-11 file=\"/home/fax/inbox/b2.tif\" result=\"OK\" pages=1 bit_rate=9600 v34=no ecm=yes remote_id=\"31205550144\" sip_status=200 duration_ms=15000"}'
+        '{"ts":"2026-12-29T19:52:00.000Z","level":"info","component":"sip","msg":"inbound call 2 from <sip:82393@voip.eventphone.de>, answering (tag=in-12 -> /home/fax/inbox/ok.tif)"}'
+        '{"ts":"2026-12-29T19:52:15.000Z","level":"info","component":"receive","event":"fax received","msg":"tag=in-12 file=\"/home/fax/inbox/ok.tif\" result=\"OK\" pages=1 bit_rate=9600 v34=no ecm=yes remote_id=\"82393\" sip_status=200 duration_ms=15000"}'
+    ]
+
+    let out_file = (mktemp --suffix .jsonl)
+    $lines | str join "\n" | faxmodem process-stream { |file, num|
+        $"({file: $file, num: $num} | to json --raw)\n" | save --append $out_file
+    } | ignore
+
+    let received = (open $out_file | lines | each { |l| $l | from json })
+    rm $out_file
+    assert equal ($received | length) 1
+    assert equal ($received | get 0 | get num) "82393"
 }

@@ -25,6 +25,7 @@ const TELEGRAM_TEXT_TIMEOUT = 15sec
 const TELEGRAM_UPLOAD_TIMEOUT = 45sec
 const TELEGRAM_API = "https://api.telegram.org"
 const FAX_INTERVAL_MIN = 1min # one fax per number, faster ones are dropped
+const DEFAULT_BLOCKLIST = ["10000", "31205550144"]
 const PREVIEW_DPI = 100
 const PREVIEW_PAGE_COUNT_MAX = 10
 const PREVIEW_TIMEOUT_S = 30
@@ -411,6 +412,33 @@ export def sanitize-number [number: string]: nothing -> string {
     $number | str trim | str replace --all --regex '[^A-Za-z0-9._+-]' '_'
 }
 
+# Normalize a phone number for blocklist matching (trim whitespace and leading '+').
+def normalize-number [number: string]: nothing -> string {
+    $number | str trim | str trim --left --char '+'
+}
+
+# Return the active blocklist (DEFAULT_BLOCKLIST plus any comma-separated numbers in FAXMODEM_BLOCKLIST).
+export def active-blocklist []: nothing -> list<string> {
+    let extra = (
+        $env.FAXMODEM_BLOCKLIST?
+        | default ""
+        | split row ","
+        | each { normalize-number $in }
+        | where { is-not-empty }
+    )
+    ($DEFAULT_BLOCKLIST | each { normalize-number $in }) ++ $extra | uniq
+}
+
+# Check whether a number is on the blocklist.
+export def is-blocked [number: string, blocklist?: list<string>]: nothing -> bool {
+    let norm = (normalize-number $number)
+    if ($norm | is-empty) {
+        return false
+    }
+    let list = if ($blocklist != null) { $blocklist } else { active-blocklist }
+    $norm in $list
+}
+
 # Pure state transition for a single log line.
 # `state` maps `tag -> sip_user`, and under `accepted_at` the time of the last fax of each number.
 # `on_receive` is a closure invoked as `do $on_receive $file $source_number`.
@@ -438,6 +466,12 @@ export def handle-line [
 
             if ($sip_user | is-not-empty) and ($ev.remote_id | is-not-empty) and ($sip_user != $ev.remote_id) {
                 log-msg warn $"tag=($ev.tag) SIP From '($sip_user)' differs from T.30 TSI '($ev.remote_id)'; using '($source_number)'" --telegram $telegram --notify
+            }
+
+            let blocklist = (active-blocklist)
+            if (is-blocked $source_number $blocklist) or (is-blocked $sip_user $blocklist) or (is-blocked $ev.remote_id $blocklist) {
+                log-msg warn $"blocklist: dropping fax tag=($ev.tag) from=($source_number) file=($ev.file)" --telegram $telegram --notify
+                return $next_state
             }
 
             let now = (date now)
@@ -529,6 +563,11 @@ export def convert-and-send [
     --telegram: record = { enabled: false, token: "", chat_id: "" }
     --send-fn: closure
 ] {
+    if (is-blocked $source_number) {
+        log-msg warn $"blocklist: skipping ($file_path) from ($source_number)" --telegram $telegram --notify
+        return
+    }
+
     send-telegram-tiff $telegram $file_path $"received from ($source_number)" --sync=(not $async)
 
     if $source_number == "unknown" or ($source_number | str trim | is-empty) {
